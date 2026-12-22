@@ -84,8 +84,19 @@ data class Event(
 const val MINUTE = 60_000L
 const val COUNTDOWN = 15_000L
 const val OBSERVE_AFTER = 90_000L
-const val AUTO_COOLDOWN = 30 * MINUTE
-const val DAILY_CAP = 3
+
+enum class AutoLimit(val key: String, val defaultValue: Int) {
+    INTERVAL("auto_interval_minutes", 30),
+    DAILY("auto_daily_cap", 3);
+
+    fun valueOrDefault(value: Int) = value.takeIf { it in range } ?: defaultValue
+
+    companion object {
+        val range = 1..1440
+        fun parse(text: String): Int? = text.trim().takeIf { it.all(Char::isDigit) }
+            ?.toIntOrNull()?.takeIf { it in range }
+    }
+}
 
 /** Pure, monotonic state machine, one active data subscription at a time. */
 class FallbackTracker {
@@ -258,17 +269,26 @@ class FallbackTracker {
 const val UNASSISTED = "no_action"
 
 /** Wall times survive process restarts. A backward clock change mustn't create extra attempts. */
-data class Limit(val lastTry: Long, val attemptsToday: Int) {
+data class Limit(
+    val lastTry: Long,
+    val attemptsToday: Int,
+    val intervalMinutes: Int = AutoLimit.INTERVAL.defaultValue,
+    val dailyCap: Int = AutoLimit.DAILY.defaultValue
+) {
+    val remainingToday get() = (dailyCap - attemptsToday).coerceAtLeast(0)
+    val usage get() = "오늘 ${attemptsToday}회 사용 · ${remainingToday}회 남음"
+
     fun remaining(nowWall: Long, automatic: Boolean): Long {
         if (lastTry <= 0) return 0
-        val delay = if (automatic) AUTO_COOLDOWN else MINUTE
+        val delay = if (automatic) intervalMinutes * MINUTE else MINUTE
         return (delay - (nowWall - lastTry)).coerceAtLeast(0)
     }
 
     fun blocked(nowWall: Long, automatic: Boolean): String? {
         val left = remaining(nowWall, automatic)
         return when {
-            automatic && attemptsToday >= DAILY_CAP -> "오늘 자동 재연결 3회를 모두 사용했어요."
+            automatic && remainingToday == 0 ->
+                "오늘 자동 재연결 ${attemptsToday}회 사용 · 하루 한도 ${dailyCap}회에 도달했어요."
             left > 0 -> {
                 val wait = formatDuration(left + 999)
                 if (automatic) "자동 재연결 대기 · $wait 남음" else "$wait 뒤 다시 시도해 주세요."

@@ -62,6 +62,7 @@ fun MainActivity.confirmRadio(reading: Reading, vpn: String) {
 fun MainActivity.autoConsent(r: Reading) {
     val line = r.line
     val mode = prefs.method(line.id)
+    val budget = prefs.limit()
     val plan = if (mode == ReconnectMode.DATA) null else simPlan(line.id)
     if (mode != ReconnectMode.DATA && !prefs.tested(plan)) {
         dialog("무선 재시작 시험이 필요해요", "이 SIM 구성에서 직접 한 번 시험하고 망 등록과 보조 SIM 수신 상태를 확인한 뒤 자동 재연결을 켜 주세요. LTE·NSA일 때 시험할 수 있어요.",
@@ -80,7 +81,7 @@ fun MainActivity.autoConsent(r: Reading) {
     }
     dialog("${line.label}에서 자동 재연결",
         "SA를 벗어나 NSA·LTE가 ${prefs.waitMinutes}분 이상 지속되면 $what\n\n$risk SA 복귀는 보장되지 않습니다.\n\n" +
-            "이탈당 한 차례, 자동 동작은 하루 최대 3회입니다. 수동 시험을 포함한 마지막 시도에서 30분이 지난 뒤 새 자동 시도를 시작해요. 통화 중에는 보류합니다.",
+            "이탈당 한 차례, 자동 동작은 하루 최대 ${budget.dailyCap}회입니다. 수동 시험을 포함한 마지막 시도에서 ${budget.intervalMinutes}분이 지난 뒤 새 자동 시도를 시작해요. 통화 중에는 보류합니다.",
         "이 회선만 허용") {
         if (live.reading.line.id == line.id && shizukuState() == LinkState.READY &&
             prefs.method(line.id) == mode && !live.cycling && prefs.pendingRestore < 0 &&

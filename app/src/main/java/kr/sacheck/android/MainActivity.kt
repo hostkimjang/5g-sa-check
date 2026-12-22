@@ -35,9 +35,12 @@ class MainActivity : Screen() {
     private var lastQuery = 0L
     private var previousLink: LinkState? = null
     private var lastLive: Live? = null
+    private var lastLimit: Limit? = null
     private var tab = 0
     var days = 1
     var filter: Int? = null
+    var traceDay: Long? = null
+    var selectedTime: Long? = null
     var stats: Stats? = null
     var loading = true
     var timer: TextView? = null
@@ -58,7 +61,8 @@ class MainActivity : Screen() {
             val state = live
             val link = shizukuState()
             val now = SystemClock.elapsedRealtime()
-            val changed = state != lastLive || link != previousLink
+            // The daily counter can roll over at midnight without a radio event.
+            val changed = state != lastLive || link != previousLink || (tab == 2 && prefs.limit() != lastLimit)
             if (changed) render()
             val refresh = if (state.running && (stats?.measured ?: 0) < MINUTE) 5_000L else 30_000L
             if (tab != 2 && (changed || now - lastQuery > refresh)) loadStats()
@@ -72,6 +76,8 @@ class MainActivity : Screen() {
         tab = savedInstanceState?.getInt("tab") ?: 0
         days = savedInstanceState?.getInt("days", 1) ?: 1
         filter = savedInstanceState?.getInt("filter", -1)?.takeIf { it >= 0 }
+        traceDay = savedInstanceState?.getLong("traceDay")?.takeIf { it > 0 }
+        selectedTime = savedInstanceState?.getLong("selectedTime")?.takeIf { it > 0 }
         // Target 35+ already uses edge-to-edge windows on Android 15 and up.
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false)
@@ -106,6 +112,8 @@ class MainActivity : Screen() {
         outState.putInt("tab", tab)
         outState.putInt("days", days)
         outState.putInt("filter", filter ?: -1)
+        outState.putLong("traceDay", traceDay ?: 0)
+        outState.putLong("selectedTime", selectedTime ?: 0)
         super.onSaveInstanceState(outState)
     }
 
@@ -142,7 +150,7 @@ class MainActivity : Screen() {
     fun loadStats() {
         val request = ++requested
         lastQuery = SystemClock.elapsedRealtime()
-        journal.query(if (tab == 0) 1 else days, if (tab == 0) null else filter) {
+        journal.query(if (tab == 0) 1 else days, if (tab == 0) null else filter, tab == 1, traceDay) {
             if (request == requested && showing && !isDestroyed) {
                 stats = it
                 loading = false
@@ -155,6 +163,7 @@ class MainActivity : Screen() {
         if (!showing || isFinishing) return
         val oldScroll = scroll.scrollY
         lastLive = live
+        lastLimit = if (tab == 2) prefs.limit() else null
         previousLink = shizukuState()
         timer = null
         countdown = null
@@ -283,17 +292,15 @@ class MainActivity : Screen() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == PHONE_CODE) launch()
-        if (code == BAND_CODE) {
-            prefs.bands = preciseGranted()
-            if (prefs.bands) {
-                updateBandSession()
-                if (!locationEnabled()) openLocationSettings()
-            } else dialog("밴드 기록을 켜지 못했어요",
-                "안드로이드에서 셀 밴드를 읽으려면 정확한 위치 권한이 필요합니다. 권한 없이도 SA·NSA·LTE 감지와 통계를 쓸 수 있어요.",
-                "앱 설정") {
-                open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        if (code in BAND_CODE..(BAND_CODE + Recording.PLACES.ordinal)) {
+            if (preciseGranted()) enableRecording(Recording.entries[code - BAND_CODE])
+            else {
+                dialog("정확한 위치 권한이 필요해요",
+                    "권한 없이도 SA·NSA·LTE 감지와 통계를 쓸 수 있어요. 밴드와 셀 기록을 원하면 앱 설정에서 ‘정확한 위치’를 허용하고 다시 켜 주세요.",
+                    "앱 설정") {
+                    open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
             }
-            render()
         }
     }
 
@@ -307,35 +314,59 @@ class MainActivity : Screen() {
     }
 
     private fun openLocationSettings() = dialog("위치 설정이 꺼져 있어요",
-        "밴드 정보는 휴대폰의 위치 기능이 켜져 있을 때만 받을 수 있어요. 켠 뒤 앱으로 돌아오면 기록을 재개해요.",
+        "휴대폰의 위치 기능을 켠 뒤 앱으로 돌아오면 선택한 기록을 재개해요.",
         "위치 설정") { open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
 
-    fun toggleBands() {
-        if (prefs.bands) {
-            prefs.bands = false
+    private fun enableRecording(level: Recording) {
+        if (!preciseGranted()) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION), BAND_CODE + level.ordinal)
+            return
+        }
+        prefs.recording = level
+        updateBandSession()
+        if (!locationEnabled()) openLocationSettings()
+    }
+
+    fun toggleRecording(level: Recording) {
+        if (prefs.recording >= level) {
+            prefs.recording = Recording.entries[level.ordinal - 1]
             updateBandSession()
             return
         }
-        dialog("밴드 변화를 기록할까요?",
-            "안드로이드는 접속 중인 기지국의 주파수 밴드를 읽을 때 정확한 위치 권한을 요구합니다.\n\n‘정확한 위치’와 ‘앱 사용 중에만 허용’을 선택해 주세요. 감지 알림이 켜진 동안 화면을 닫아도 기록해요. 좌표를 요청하거나 기지국 ID를 저장하지 않아요. 밴드 기록은 언제든 끌 수 있습니다.",
-            "기록 켜기") {
-            if (!preciseGranted()) requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_FINE_LOCATION), BAND_CODE)
-            else {
-                prefs.bands = true
-                updateBandSession()
-                if (!locationEnabled()) openLocationSettings()
-            }
+        val (title, detail) = when (level) {
+            Recording.OFF -> return
+            Recording.BANDS -> "밴드 변화를 기록할까요?" to
+                "접속한 LTE·5G 밴드와 변경 시각을 기록해요. 밴드 기록만 켜면 좌표와 셀 ID를 저장하지 않아요."
+            Recording.CELLS -> "접속 셀과 채널을 기록할까요?" to
+                "밴드 기록도 함께 켜요. 주 접속 셀을 이 앱에서만 비교할 수 있는 코드로 바꾸고 채널 번호를 기록해요. 원래 셀 ID와 좌표는 저장하지 않아요."
+            Recording.PLACES -> "변경 지점의 위치를 기록할까요?" to
+                "밴드와 셀·채널 기록도 켜요. 감지 중 위치를 주기적으로 받아 첫 관측과 신호 변화 때 휴대폰 좌표와 정확도를 저장해요. 배터리 사용량이 늘 수 있어요.\n\n도로 지도를 열 때만 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요. 관측 좌표와 셀 코드를 직접 보내지 않아요."
         }
+        dialog(title, "$detail\n\n‘앱 사용 중에만 허용’과 ‘정확한 위치’가 필요해요. 실시간 감지 중에는 화면을 닫아도 기록합니다. 최근 30일을 기기에 보관하고 설정에서 끄거나 삭제할 수 있어요.",
+            "기록 켜기") { enableRecording(level) }
     }
 
     fun resumeBands() {
         when {
-            !preciseGranted() -> requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_FINE_LOCATION), BAND_CODE)
+            !preciseGranted() -> enableRecording(prefs.recording)
             !locationEnabled() -> openLocationSettings()
             !live.running -> startMonitoring()
             else -> updateBandSession()
+        }
+    }
+
+    fun eraseRecords(onlyCells: Boolean) {
+        val title = if (onlyCells) "셀·위치 기록을 삭제할까요?" else "모든 회선 기록을 삭제할까요?"
+        val message = if (onlyCells) "셀 코드, 채널, 좌표와 지도 캐시를 지웁니다. 기존 밴드 통계와 모드 기록은 유지해요."
+            else "통계와 최근 기록, 셀·위치 기록과 지도 캐시를 지웁니다. 재연결 한도와 설정은 유지해요."
+        dialog(title, "$message\n\n삭제한 이력은 복구할 수 없어요. 기록이 켜져 있으면 새 관측부터 다시 저장합니다.", "삭제") {
+            journal.clear(onlyCells) { ok ->
+                if (!isDestroyed) {
+                    toast(if (ok) "기록을 삭제했어요." else "기록 또는 지도 캐시를 지우지 못했어요.")
+                    if (ok) { selectedTime = null; traceDay = null; stats = null }
+                }
+            }
         }
     }
 

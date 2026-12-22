@@ -173,10 +173,11 @@ class NetworkTest {
 
     @Test fun automaticCountdownRespectsAnEarlierManualTrialAndShowsTimeLeft() {
         val t = Limit(1234, 0)
-        assertEquals(AUTO_COOLDOWN, t.remaining(1234, true))
+        assertEquals(30 * MINUTE, t.remaining(1234, true))
+        assertEquals(3, t.dailyCap)
         assertEquals(MINUTE, t.remaining(1234, false))
-        assertTrue(t.blocked(1234 + AUTO_COOLDOWN - 1, true)!!.contains("1초"))
-        assertNull(t.blocked(1234 + AUTO_COOLDOWN, true))
+        assertTrue(t.blocked(1234 + 30 * MINUTE - 1, true)!!.contains("1초"))
+        assertNull(t.blocked(1234 + 30 * MINUTE, true))
         assertNull(t.blocked(1234 + MINUTE, false))
         assertEquals(0L, Limit(0, 0).remaining(4000, true))
     }
@@ -268,10 +269,46 @@ class NetworkTest {
     @Test fun cooldownPersistsAndBackwardClocksDontGrantAnotherAttempt() {
         val l = Limit(100_000, 1)
         assertNotNull(l.blocked(0, true))
-        assertNotNull(l.blocked(100_000 + AUTO_COOLDOWN - 1, true))
-        assertNull(l.blocked(100_000 + AUTO_COOLDOWN, true))
+        assertNotNull(l.blocked(100_000 + 30 * MINUTE - 1, true))
+        assertNull(l.blocked(100_000 + 30 * MINUTE, true))
         assertNotNull(Limit(1000, 3).blocked(5_000_000, true))
         assertNull(Limit(1000, 3).blocked(5_000_000, false))
         assertNotNull(l.blocked(159_999, false))
+    }
+
+    @Test fun automaticIntervalUsesTheSavedMinutesButManualStillWaitsOneMinute() {
+        for (minutes in listOf(1, 7, 30, 95, 1440)) {
+            val budget = Limit(4000, 0, intervalMinutes = minutes)
+            val due = 4000 + minutes * MINUTE
+            assertEquals(1L, budget.remaining(due - 1, true))
+            assertNotNull(budget.blocked(due - 1, true))
+            assertNull(budget.blocked(due, true))
+            assertNotNull(budget.blocked(3999, true))
+            assertNull(budget.blocked(4000 + MINUTE, false))
+        }
+    }
+
+    @Test fun loweringOrRaisingTheCapPreservesUsageAndDoesNotBlockManualRequests() {
+        val used = Limit(1, 5, dailyCap = 5)
+        for (max in listOf(1, 4, 5)) {
+            val limit = used.copy(dailyCap = max)
+            assertEquals(0, limit.remainingToday)
+            assertEquals("오늘 5회 사용 · 0회 남음", limit.usage)
+            assertTrue(limit.blocked(50 * MINUTE, true)!!.contains("한도 ${max}회"))
+            assertNull(limit.blocked(50 * MINUTE, false))
+        }
+        assertEquals(2, used.copy(dailyCap = 7).remainingToday)
+        assertNull(used.copy(dailyCap = 7).blocked(50 * MINUTE, true))
+    }
+
+    @Test fun customLimitInputRejectsOutOfRangeAndMalformedValues() {
+        for (input in listOf("", " ", "0", "1441", "-1", "1.2", "1회", "9999999999999")) {
+            assertNull(input, AutoLimit.parse(input))
+        }
+        assertEquals(1, AutoLimit.parse("1"))
+        assertEquals(9, AutoLimit.parse(" 09 "))
+        assertEquals(1440, AutoLimit.parse("1440"))
+        assertEquals(30, AutoLimit.INTERVAL.valueOrDefault(0))
+        assertEquals(3, AutoLimit.DAILY.valueOrDefault(1441))
     }
 }

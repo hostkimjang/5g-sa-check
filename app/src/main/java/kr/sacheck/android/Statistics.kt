@@ -8,11 +8,19 @@ fun dayStart(now: Long, days: Int, zone: ZoneId = ZoneId.systemDefault()): Long 
         .atStartOfDay(zone).toInstant().toEpochMilli()
 
 data class Segment(val line: Line, val mode: Mode, val start: Long, val end: Long, val band: String? = null)
-data class Record(val line: Line, val at: Long, val event: Event)
+data class Record(val line: Line, val at: Long, val event: Event, val located: Boolean = false)
+
+const val HISTORY_LIMIT = 40
+const val HISTORY_PREVIEW = 5
+private const val HISTORY_PAGE_SIZE = 10
+
+// Copy the currently filtered records once so incoming events cannot shift a page while it is open.
+fun <T> List<T>.historyPages() = take(HISTORY_LIMIT).chunked(HISTORY_PAGE_SIZE)
 
 fun Map<Mode, Long>.lteBased() = (this[Mode.LTE] ?: 0L) + (this[Mode.NSA] ?: 0L)
 
-class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneId.systemDefault()) {
+class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneId.systemDefault(),
+            val timeline: Timeline? = null) {
     val daily = linkedMapOf<Long, MutableMap<Mode, Long>>()
     private val starts = mutableListOf<Long>()
 
@@ -78,6 +86,7 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
             longestLow = maxOf(longestLow, lowMs)
         } else lowMs = 0
         if (!included) return
+        timeline?.add(s)
         times[s.mode] = (times[s.mode] ?: 0) + duration
         if (s.mode.counts) {
             // Concurrent primary and secondary bands each get their observed time.
@@ -111,11 +120,11 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
         if (r.at !in from..to) return
         if (r.line.id >= 0) lines.putIfAbsent(r.line.id, r.line)
         if (filter != null && r.line.id != filter) return
-        if (recent.size < 40 && r.event.type != EventType.LOSS) recent.add(r)
+        if (recent.size < HISTORY_LIMIT && r.event.type != EventType.LOSS) recent.add(r)
         when (r.event.type) {
             EventType.BAND_CHANGE -> {
                 bandChanges++
-                if (bandHistory.size < 40) bandHistory.add(r)
+                if (bandHistory.size < HISTORY_LIMIT) bandHistory.add(r)
             }
             EventType.LOSS -> losses++
             EventType.BACK -> {

@@ -88,6 +88,12 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
                 else -> r.band.label.orEmpty()
             }
             detail.label("밴드  $info", 14, accent, 600, 9)
+            if (prefs.recording >= Recording.CELLS && r.band.active) {
+                val signal = Signal(r.mode, r.band.key, r.band.alias, r.band.channel)
+                val channels = listOfNotNull(signal.cellLabel?.let { "셀 $it" }, signal.channelLabel, signal.frequencyLabel)
+                if (channels.isNotEmpty()) detail.label(channels.joinToString("  ·  "), 13, muted, top = 7)
+                if (prefs.recording == Recording.PLACES) detail.label(locationStatus(state), 13, muted, top = 7)
+            }
         }
         if (low) {
             detail.divider(15)
@@ -127,7 +133,7 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
         val card = left.card()
         card.label("감지에 필요한 권한", 17, ink, 700)
         card.label("전화 권한으로 데이터 회선을 확인하고, 알림 권한으로 상단바에 모드를 표시해요.", 15, muted, top = 9)
-        card.label("위치 권한은 밴드 기록을 켤 때만 필요해요. 전화번호, 좌표와 기지국 ID는 저장하지 않아요.", 14, muted, top = 8)
+        card.label("기본 감지에는 위치 권한이 필요 없어요. 좌표는 지도용 위치 기록을 켠 경우에만 기기에 저장해요.", 14, muted, top = 8)
     }
     if (enabled || (stats?.measured ?: 0) > 0) {
         val card = right.card(if (wide) 0 else 14)

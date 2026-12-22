@@ -15,6 +15,9 @@ fun MainActivity.diagnoseConnection() {
         if (isFinishing || isDestroyed) return
         val detail = buildString {
             append("Shizuku  ·  ${link.label}\n")
+            val budget = prefs.limit()
+            append("자동 재연결  ·  간격 ${budget.intervalMinutes}분 · 하루 최대 ${budget.dailyCap}회\n")
+            append("${budget.usage}\n")
             if (state.running) {
                 append("${r.line.label}  ·  ${r.mode.mark}\n${r.route.label}\n")
                 append("재연결 방식  ·  ${prefs.method(r.line.id).label}\n")

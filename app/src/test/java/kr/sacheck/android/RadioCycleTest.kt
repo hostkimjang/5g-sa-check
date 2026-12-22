@@ -138,6 +138,10 @@ class RadioCycleTest {
         assertFalse(ok(mode = ReconnectMode.DATA))
         assertFalse(ok(mode = ReconnectMode.RADIO))
         assertFalse(ok(limit = Limit(343L, 3)))
+        assertFalse(ok(limit = Limit(343L, 1, dailyCap = 1)))
+        assertTrue(ok(limit = Limit(343L, 1, intervalMinutes = 1440, dailyCap = 2)))
+        assertTrue(ok(limit = Limit(343L, 3, dailyCap = 4)))
+        assertFalse(ok(limit = Limit(343L, 4, dailyCap = 4)))
         assertFalse(ok(limit = Limit(344L, 1)))
     }
 }

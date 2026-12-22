@@ -15,6 +15,8 @@ import android.telephony.CellInfo
 import android.telephony.NetworkRegistrationInfo
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
+import android.util.Base64
+import java.security.SecureRandom
 
 fun Context.preciseGranted() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
     PackageManager.PERMISSION_GRANTED
@@ -25,9 +27,13 @@ fun Context.canReadBands() = canReadPhone() && preciseGranted() && locationEnabl
 private fun NetworkRegistrationInfo.registered() =
     if (Build.VERSION.SDK_INT >= 34) isNetworkRegistered else isRegistered
 
-private fun CellIdentity.bandCell(secondary: Boolean, at: Long): BandCell? = when (this) {
-    is CellIdentityNr -> BandCell(Rat.NR, bands.toList(), secondary, at)
-    is CellIdentityLte -> BandCell(Rat.LTE, bands.toList(), secondary, at)
+private fun CellIdentity.bandCell(secondary: Boolean, at: Long, tags: CellAliases?): BandCell? = when (this) {
+    is CellIdentityNr -> BandCell(Rat.NR, bands.toList(), secondary, at,
+        tags?.label(Rat.NR, mccString, mncString, nci),
+        if (tags == null) null else nrarfcn.takeIf { it in 0..3_279_165 })
+    is CellIdentityLte -> BandCell(Rat.LTE, bands.toList(), secondary, at,
+        tags?.label(Rat.LTE, mccString, mncString, ci.toLong()),
+        if (tags == null) null else earfcn.takeIf { it in 0..262_143 })
     else -> null
 }
 
@@ -38,6 +44,17 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
     private var callback: Cells? = null
     private var reports: List<BandCell> = emptyList()
     private var nextRequest = 0L
+    private var detailed = false
+    private val aliases by lazy {
+        val settings = ctx.getSharedPreferences("cell_aliases", Context.MODE_PRIVATE)
+        val stored = settings.getString("seed", null)
+        val bytes = if (stored == null) ByteArray(32).also {
+            SecureRandom().nextBytes(it)
+            settings.edit().putString("seed", Base64.encodeToString(it, Base64.NO_WRAP)).apply()
+        } else Base64.decode(stored, Base64.NO_WRAP)
+        CellAliases(bytes)
+    }
+    private fun tags(secondary: Boolean) = if (detailed && !secondary) aliases else null
 
     private inner class Cells : TelephonyCallback(), TelephonyCallback.CellInfoListener {
         override fun onCellInfoChanged(info: List<CellInfo>) {
@@ -47,7 +64,7 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
                 val secondary = status == CellInfo.CONNECTION_SECONDARY_SERVING
                 if (!secondary && status != CellInfo.CONNECTION_PRIMARY_SERVING && !cell.isRegistered)
                     return@mapNotNull null
-                runCatching { cell.cellIdentity.bandCell(secondary, cell.timestampMillis) }.getOrNull()
+                runCatching { cell.cellIdentity.bandCell(secondary, cell.timestampMillis, tags(secondary)) }.getOrNull()
             }
             val latest = reports.maxOfOrNull { it.at } ?: 0L
             if (next.isNotEmpty() && next.maxOf { it.at } < latest) return
@@ -55,9 +72,10 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
         }
     }
 
-    fun watch(target: TelephonyManager?) {
-        if (phone === target) return
+    fun watch(target: TelephonyManager?, includeCells: Boolean = false) {
+        if (phone === target && detailed == includeCells) return
         stop()
+        detailed = includeCells
         if (target == null || !ctx.canReadBands()) return
         phone = target
         val cb = Cells()
@@ -87,7 +105,7 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
             tm.serviceState?.networkRegistrationInfoList?.firstOrNull {
                 it.transportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN &&
                     (it.domain and NetworkRegistrationInfo.DOMAIN_PS) != 0 && it.registered()
-            }?.cellIdentity?.bandCell(false, now)
+            }?.cellIdentity?.bandCell(false, now, tags(false))
         }.getOrNull()
         return servingBands(mode, reports, registration, now)
     }
@@ -97,6 +115,7 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
         callback = null
         if (cb != null) runCatching { phone?.unregisterTelephonyCallback(cb) }
         reports = emptyList()
+        detailed = false
         nextRequest = 0L
         phone = null
     }

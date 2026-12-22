@@ -22,7 +22,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
         prefs.notices = !prefs.notices
         changed()
     }
-    monitor.setting("대기 시간", "알림과 자동 재연결에 적용합니다.", value = "${prefs.waitMinutes}분") {
+    monitor.setting("대기 시간", "NSA·LTE가 이 시간만큼 이어지면 알리거나 재연결을 예고해요.", value = "${prefs.waitMinutes}분") {
         val options = listOf(1,3,5,10,15,30)
         AlertDialog.Builder(this).setTitle("NSA·LTE 대기 시간").setSingleChoiceItems(
             options.map { "${it}분" }.toTypedArray(), options.indexOf(prefs.waitMinutes)
@@ -106,6 +106,11 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
             else -> autoConsent(r)
         }
     }
+    val budget = prefs.limit()
+    automatic.setting("자동 재연결 간격", "수동 시도를 포함한 마지막 재연결부터 계산해요.",
+        value = "${budget.intervalMinutes}분") { editLimit(AutoLimit.INTERVAL) }
+    automatic.setting("하루 최대 횟수", budget.usage,
+        value = "${budget.dailyCap}회") { editLimit(AutoLimit.DAILY) }
     if (enabled) {
         automatic.setting("처음부터 NSA·LTE여도 시도", "이 감지 세션에서 SA를 본 적이 없어도 시도해요.", prefs.includeInitial) {
             if (prefs.includeInitial) {
@@ -121,7 +126,17 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     automatic.label("기본 데이터 SIM과 실제 회선이 같을 때만 시도합니다. Wi-Fi, 통화, 로밍 중에는 보류해요. 15초 전 알림에서 취소할 수 있어요.", 13, muted, top = 8)
     val bands = left.card()
     bands.label("주파수 밴드", 17, ink, 700)
-    bands.setting("밴드 기록", "LTE와 5G의 밴드 번호, 변경 시각을 기록해요. 정확한 위치 권한이 필요합니다.", prefs.bands) { toggleBands() }
+    val level = prefs.recording
+    bands.setting("밴드 기록", "LTE·5G 밴드와 변경 시각을 기록해요. 끄면 셀과 위치 기록도 멈춰요.", prefs.bands) {
+        toggleRecording(Recording.BANDS)
+    }
+    bands.setting("접속 셀·채널 기록", "주 접속 셀의 코드와 채널 번호를 기록해요. 끄면 위치 기록도 멈춰요.",
+        level >= Recording.CELLS) { toggleRecording(Recording.CELLS) }
+    bands.setting("지도용 위치 기록", "첫 관측과 신호 변화 때 휴대폰 위치를 저장해요. 밴드와 셀 기록도 켜져요.",
+        level == Recording.PLACES) { toggleRecording(Recording.PLACES) }
+    if (level == Recording.PLACES && live.bandSession) {
+        bands.label(locationStatus(live), 13, accent, 600, 5)
+    }
     if (prefs.bands && !live.bandSession) {
         val message = when {
             !preciseGranted() -> "정확한 위치 권한을 허용해 주세요."
@@ -139,10 +154,15 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     val info = right.card()
     info.label("측정과 개인정보", 17, ink, 700)
     info.label("안드로이드의 데이터 망 유형으로 SA를 판정해요. 5G 아이콘만으로는 보조 셀 연결, 슬라이싱이나 부스터 적용 여부를 확인할 수 없어요.", 14, muted, top = 11)
-    info.label("회선별 모드, 선택한 밴드 기록과 변경 시각을 최근 30일 범위로 기기에 보관합니다. 전화번호, 좌표와 기지국 ID는 저장하지 않아요.", 14, muted, top = 10)
+    info.label("최근 30일을 기기에 보관해요. 지도용 위치 기록을 켠 경우에만 좌표를 저장합니다. 도로 지도를 열면 OpenStreetMap에 IP 주소와 지도 영역이 전달돼요.", 14, muted, top = 10)
+    info.setting("셀·위치 기록 삭제", "밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
     info.setting("통계 및 기록 삭제", tint = danger) {
-        dialog("모든 회선 기록을 삭제할까요?", "통계와 최근 기록은 복구할 수 없습니다. 재연결 안전 한도와 설정은 유지합니다.", "삭제") {
-            journal.clear { toast(if (it) "기록을 삭제했어요." else "삭제하지 못했어요.") }
-        }
+        eraseRecords(false)
     }
+}
+
+fun locationStatus(state: Live) = when {
+    !state.locationActive -> "위치 공급자를 확인할 수 없어요."
+    !state.locationReady -> "정확도 100m 이내의 위치를 기다리고 있어요."
+    else -> "지도용 위치 기록 중"
 }

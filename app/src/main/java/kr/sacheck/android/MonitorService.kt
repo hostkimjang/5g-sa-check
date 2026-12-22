@@ -24,7 +24,9 @@ data class Live(
     val step: Step? = null,
     val observationEnd: Long? = null,
     val waitingSecond: Boolean = false,
-    val offerRadio: Boolean = false
+    val offerRadio: Boolean = false,
+    val locationActive: Boolean = false,
+    val locationReady: Boolean = false
 ) {
     val observing get() = observationEnd != null
 }
@@ -57,6 +59,11 @@ class MonitorService : Service() {
     private var nextRefresh = 0L
     private val update = Runnable { tick() }
     private val change = Runnable { tick() }
+    private val locations by lazy {
+        LocationSampler(this) {
+            if (!exiting && !main.hasCallbacks(change)) main.postDelayed(change, 350)
+        }
+    }
 
     override fun onBind(intent: Intent?) = null
 
@@ -132,6 +139,8 @@ class MonitorService : Service() {
             radio?.bandsEnabled = false
             runCatching { promote(false) }
         }
+        val level = if (radio?.bandsEnabled == true) prefs.recording else Recording.OFF
+        locations.update(level == Recording.PLACES)
         val fresh = try {
             radio?.sample(current.line) ?: Reading()
         } catch (_: RuntimeException) {
@@ -152,7 +161,7 @@ class MonitorService : Service() {
         events.firstOrNull { it.type == EventType.INTERRUPTED || it.type == EventType.RADIO_INTERRUPTED }
             ?.let { feedback = it.description() }
         if (tracker.lowSince != null && tracker.lowSince != previousLow) feedback = ""
-        journal.track(fresh, events)
+        journal.track(fresh, events, recording = level, position = locations.snapshot())
         if (fresh.mode == Mode.SA) prefs.releaseHold(fresh.line.id)
         events.lastOrNull { it.type in outcomes }?.let {
             feedback = it.description()
@@ -234,9 +243,10 @@ class MonitorService : Service() {
             else -> "실시간 감지 중"
         }
         val warning = countingFor != null || notice.isNotEmpty()
-        val key = "$current$status$warning"
+        val key = "$current$status$warning${locations.active}"
         if (alertOnce || key != previousNotice || (now >= nextRefresh && alerts.needsRefresh())) {
-            alerts.show(alerts.ongoing(current, status, countingFor?.let { deadline }, warning, alertOnce,
+            val message = if (locations.active && !warning) "$status · 위치 기록 중" else status
+            alerts.show(alerts.ongoing(current, message, countingFor?.let { deadline }, warning, alertOnce,
                 offerFlightSettings && notice.isNotBlank(), countingStep?.radio == true))
             alertOnce = false
             previousNotice = key
@@ -245,7 +255,8 @@ class MonitorService : Service() {
         live = Live(current, tracker.modeSince, tracker.lowSince, tracker.leftSa,
             tracker.dismissed, countingFor?.let { deadline }, cycling, feedback, true,
             radio?.bandsEnabled == true, offerFlightSettings, activeStep ?: countingStep ?: observingStep,
-            tracker.remainingObservation(now)?.plus(now), afterData != null, offerRadio)
+            tracker.remainingObservation(now)?.plus(now), afterData != null, offerRadio,
+            locations.active, locations.snapshot() != null)
         var next = if (countingFor != null) 1000L else 30_000L
         fun due(ms: Long?) { if (ms != null && ms > 0) next = minOf(next, ms) }
         due(tracker.lowSince?.let { it + wait - now })
@@ -401,7 +412,7 @@ class MonitorService : Service() {
                     tracker.awaitResult(now, automatic, step.radio)
                     observingStep = step
                     if (twoSteps && plan != null && revision == configRevision && tracker.saCount == saCount &&
-                        prefs.radioAllowed(plan) && prefs.limit().attemptsToday < DAILY_CAP) {
+                        prefs.radioAllowed(plan) && prefs.limit().remainingToday > 0) {
                         afterData = FollowUp(plan, attempt.route, reservedAt)
                     }
                 }
@@ -453,6 +464,7 @@ class MonitorService : Service() {
 
     private fun shutdown(message: String = "") {
         exiting = true
+        locations.stop()
         prefs.monitoring = false
         if (message.isNotBlank()) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -462,6 +474,7 @@ class MonitorService : Service() {
     override fun onDestroy() {
         exiting = true
         main.removeCallbacksAndMessages(null)
+        locations.stop()
         radio?.close()
         radio = null
         journal.track(null)

@@ -1,6 +1,6 @@
 # 외부 라이브러리 고지
 
-다음은 v1.1.x의 배포용 런타임 의존성입니다. 라이선스 원문은 저장소와 APK의 `assets/licenses/`에 포함합니다.
+배포용 런타임 의존성은 다음과 같습니다. 라이선스 원문은 저장소와 APK의 `assets/licenses/`에 포함합니다.
 
 | 구성 요소 | 버전 | 라이선스 |
 | --- | --- | --- |
@@ -12,3 +12,7 @@
 [Gradle Wrapper](https://github.com/gradle/gradle) 9.2.1은 [Apache 2.0](app/src/main/assets/licenses/Apache-2.0.txt)으로 배포되는 빌드 도구입니다. 테스트 의존성인 JUnit과 AndroidX Test Runner는 배포용 APK에 포함되지 않습니다.
 
 [Shizuku 앱](https://shizuku.rikka.app/)은 사용자가 선택해 별도로 설치합니다. 이 저장소와 배포 APK에는 해당 앱을 재배포하지 않습니다. 위 라이선스는 각 외부 구성 요소에 적용됩니다.
+
+## 도로 지도
+
+앱의 도로 지도와 지도 화면 예시에 사용하는 지도 데이터는 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)이며 [ODbL](https://opendatacommons.org/licenses/odbl/)에 따라 제공됩니다. 화면에 표시할 표준 지도 조각을 [OpenStreetMap의 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)에 맞춰 가져옵니다. 지도 조각을 APK에 포함하지 않습니다. 휴대폰에서 기록한 관측점은 앱에서 별도로 표시합니다.

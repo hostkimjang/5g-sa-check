@@ -6,12 +6,15 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import java.time.ZoneId
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /** All writes, live interval accounting and queries share one ordered background queue. */
-class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 2) {
+class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 3) {
+    private val cacheFolder = MapTiles.directory(context)
     private val bandChanges = BandTransitions()
+    private val observations = ObservationTracker()
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var open: Reading? = null
@@ -26,10 +29,12 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         db.execSQL("CREATE INDEX spans_end ON spans(end)")
         db.execSQL("CREATE TABLE events (sub INTEGER, label TEXT, at INTEGER, type TEXT, mode TEXT, duration INTEGER, note TEXT)")
         db.execSQL("CREATE INDEX event_time ON events(at)")
+        ObservationStore.create(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE spans ADD COLUMN band TEXT")
+        if (oldVersion < 3) ObservationStore.create(db)
     }
 
     private fun segment(wall: Long, mono: Long): Segment? {
@@ -40,13 +45,16 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         return Segment(r.line, r.mode, end - duration, end, r.band.key)
     }
 
-    fun track(r: Reading?, events: List<Event> = emptyList(), eventLine: Line? = r?.line) {
+    fun track(r: Reading?, events: List<Event> = emptyList(), eventLine: Line? = r?.line,
+              recording: Recording? = null, position: Position? = null) {
         val wall = System.currentTimeMillis()
         val mono = SystemClock.elapsedRealtime()
         io.execute {
             val prev = open
             val bandEvent = bandChanges.observe(r, mono)
-            val changed = prev?.line != r?.line || prev?.mode != r?.mode || prev?.band != r?.band
+            if (r == null) observations.clear()
+            val visit = recording?.let { observations.observe(r, it, position, wall, mono) }
+            val changed = prev?.line != r?.line || prev?.mode != r?.mode || prev?.band?.key != r?.band?.key
             val flush = changed || mono - startMono >= 5 * MINUTE
             val span = if (flush) segment(wall, mono) else null
             if (flush) {
@@ -55,7 +63,8 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                 startMono = mono
                 open = r
             }
-            if (span == null && events.isEmpty() && bandEvent == null && wall - lastPurge < 6 * 60 * MINUTE) return@execute
+            if (span == null && events.isEmpty() && bandEvent == null && visit == null &&
+                wall - lastPurge < 6 * 60 * MINUTE) return@execute
             try {
                 val db = writableDatabase
                 db.beginTransaction()
@@ -72,10 +81,12 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                     }
                     if (eventLine != null) events.forEach { insert(eventLine, it) }
                     if (r != null && bandEvent != null) insert(r.line, bandEvent)
+                    if (visit != null) ObservationStore.insert(db, visit)
                     if (wall - lastPurge >= 6 * 60 * MINUTE) {
                         val cutoff = arrayOf(dayStart(wall, 30).toString())
                         db.delete("spans", "end <= ?", cutoff)
                         db.delete("events", "at < ?", cutoff)
+                        db.delete("observations", "at < ?", cutoff)
                         lastPurge = wall
                     }
                     db.setTransactionSuccessful()
@@ -85,11 +96,14 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         }
     }
 
-    fun query(days: Int, filter: Int?, done: (Stats?) -> Unit) {
+    fun query(days: Int, filter: Int?, details: Boolean = false, day: Long? = null, done: (Stats?) -> Unit) {
         val wall = System.currentTimeMillis()
         val mono = SystemClock.elapsedRealtime()
         io.execute {
-            val stats = Stats(dayStart(wall, days), wall, filter)
+            val zone = ZoneId.systemDefault()
+            val from = dayStart(wall, days, zone)
+            val trace = if (details) Timeline(from, wall, day, zone) else null
+            val stats = Stats(from, wall, filter, zone, trace)
             try {
                 val db = readableDatabase
                 val range = arrayOf(stats.from.toString(), wall.toString())
@@ -105,15 +119,25 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                         val event = Event(EventType.valueOf(c.getString(3)), Mode.valueOf(c.getString(4)),
                             c.getLong(5), c.getString(6))
                         stats.add(Record(Line(c.getInt(0), c.getString(1)), c.getLong(2),
-                            if (c.getInt(7) == 1) event.afterRecordedFlight() else event))
+                            if (c.getInt(7) == 1) event.afterRecordedFlight() else event, c.getInt(8) == 1))
                     }
                 }
+                if (trace != null) ObservationStore.read(db, trace.start, trace.end, filter, accept = trace::add)
                 main.post { done(stats) }
             } catch (_: android.database.SQLException) { main.post { done(null) } }
         }
     }
 
-    fun clear(done: (Boolean) -> Unit) {
+    fun places(start: Long, end: Long, filter: Int?, offset: Int, focus: Long, done: (MapPage?) -> Unit) {
+        io.execute {
+            try {
+                val result = ObservationStore.page(readableDatabase, start, end, filter, offset, focus)
+                main.post { done(result) }
+            } catch (_: android.database.SQLException) { main.post { done(null) } }
+        }
+    }
+
+    fun clear(onlyCells: Boolean = false, done: (Boolean) -> Unit) {
         val wall = System.currentTimeMillis()
         val mono = SystemClock.elapsedRealtime()
         io.execute {
@@ -121,15 +145,22 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                 val db = writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete("events", null, null)
-                    db.delete("spans", null, null)
+                    db.delete("observations", null, null)
+                    if (!onlyCells) {
+                        db.delete("events", null, null)
+                        db.delete("spans", null, null)
+                    }
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
-                startMono = mono
-                startWall = wall
-                bandChanges.clear()
+                observations.clear()
+                if (!onlyCells) {
+                    startMono = mono
+                    startWall = wall
+                    bandChanges.clear()
+                }
+                val cleared = MapTiles.clearCache(cacheFolder)
                 unavailable = false
-                main.post { done(true) }
+                main.post { done(cleared) }
             } catch (_: android.database.SQLException) { main.post { done(false) } }
         }
     }
@@ -143,7 +174,10 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                 AND e.duration BETWEEN 0 AND 100000 THEN EXISTS (
                     SELECT 1 FROM events f WHERE f.at BETWEEN e.at - e.duration AND e.at
                     AND f.sub = e.sub AND f.type = 'MODE' AND f.mode = 'AIRPLANE'
-                ) ELSE 0 END
+            ) ELSE 0 END,
+            CASE WHEN e.type = 'BAND_CHANGE' THEN EXISTS (
+                SELECT 1 FROM observations o WHERE o.at = e.at AND o.sub = e.sub AND o.lat IS NOT NULL
+            ) ELSE 0 END
             FROM events e WHERE e.at BETWEEN ? AND ? ORDER BY e.at DESC, e.rowid DESC
         """
         private var shared: Journal? = null

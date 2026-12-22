@@ -6,6 +6,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StatisticsTest {
+    @Test fun recentPreviewAndPagesStayBoundedWithoutTruncatingCounters() {
+        val stats = Stats(0, MINUTE, 1)
+        repeat(100) {
+            stats.add(Record(Line(2, "SIM 2"), 55_000L - it, Event(EventType.MANUAL, Mode.LTE)))
+            stats.add(Record(Line(1, "SIM 1"), 54_000L - it, Event(EventType.LOSS, Mode.NSA)))
+            stats.add(Record(Line(1, "SIM 1"), 53_000L - it, Event(EventType.AUTO, Mode.NSA)))
+        }
+        assertEquals(100, stats.auto)
+        assertEquals(100, stats.losses)
+        assertEquals(0, stats.manual)
+        assertEquals(40, stats.recent.size)
+        assertEquals(5, stats.recent.take(HISTORY_PREVIEW).size)
+        val pages = stats.recent.historyPages()
+        assertEquals(listOf(10, 10, 10, 10), pages.map { it.size })
+        assertEquals((0..39).map { 53_000L - it }, pages.flatten().map { it.at })
+        stats.recent.clear()
+        assertEquals(40, pages.flatten().size)
+        assertTrue(stats.recent.historyPages().isEmpty())
+    }
+
+    @Test fun bandHistoryOnlyAddsAnotherPageWhenNeeded() {
+        val stats = Stats(0, MINUTE, null)
+        for (i in 1..41) {
+            stats.add(Record(Line(7, "SIM 1"), 50_000L - i,
+                Event(EventType.BAND_CHANGE, Mode.SA, note = "B3 → n78")))
+            val pages = stats.bandHistory.historyPages()
+            assertEquals(i, stats.bandChanges)
+            assertEquals((i.coerceAtMost(40) + 9) / 10, pages.size)
+            assertEquals(stats.bandHistory, pages.flatten())
+        }
+    }
+
     @Test fun statsDistinguishTwoStageRadioDataFlightAndLegacyReturnsPerSim() {
         val stats = Stats(0, MINUTE, 1)
         fun record(type: EventType, note: String = "", sim: Int = 1) {

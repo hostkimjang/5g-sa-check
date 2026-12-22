@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
 
 private fun rgb(hex: String) = Color.parseColor("#$hex")
 
-enum class Glyph { SIGNAL, BARS, SETTINGS, ARROW, NEXT, DOWN, REFRESH, SLIDERS, CLOCK, CHECK }
+enum class Glyph { SIGNAL, BARS, SETTINGS, ARROW, NEXT, DOWN, REFRESH, SLIDERS, CLOCK, CHECK, PIN }
 
 class Icon @JvmOverloads constructor(context: Context, private val kind: Glyph = Glyph.SIGNAL, tint: Int = Color.BLACK) : View(context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -73,6 +73,11 @@ class Icon @JvmOverloads constructor(context: Context, private val kind: Glyph =
                 line(12,7,12,12); line(12,12,15,14)
             }
             Glyph.CHECK -> { line(4,12,10,18); line(10,18,21,6) }
+            Glyph.PIN -> {
+                c.drawArc(4f, 2f, 20f, 18f, 143f, 254f, false, p)
+                line(6, 15, 12, 22); line(18, 15, 12, 22)
+                c.drawCircle(12f, 10f, 3f, p)
+            }
         }
     }
 }

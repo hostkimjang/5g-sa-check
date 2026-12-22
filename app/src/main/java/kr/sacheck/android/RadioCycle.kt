@@ -38,14 +38,14 @@ data class SimPlan private constructor(val target: SimSlot, val peers: List<SimS
     }
 }
 
-/** The only exception to the 30-minute cooldown is the second step of this exact request. */
+/** Only step two of this exact request may bypass the configured interval, never the daily cap. */
 data class FollowUp(val plan: SimPlan, val route: Route, val reservedAt: Long) {
     fun permitted(current: Reading, activePlan: SimPlan?, method: ReconnectMode,
                   autoId: Int, verified: Boolean, budget: Limit): Boolean =
         current.line.id == plan.target.id && activePlan == plan && current.route == route &&
             current.block == null && current.mode.fallback && method == ReconnectMode.STAGED &&
             autoId == plan.target.id && verified && budget.lastTry == reservedAt &&
-            budget.attemptsToday < DAILY_CAP
+            budget.remainingToday > 0
 }
 
 /** A write is always bound to one immutable target. No global or peer power API is exposed. */

@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.2.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.2.0)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.3.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.3.0)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.2.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.3.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.2.0.apk'
+$apk = '.\5G-SA-Check-1.3.0.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -61,6 +61,16 @@ adb -e shell am instrument -w -e previewNsa true kr.sacheck.android.test/android
 ```
 
 `previewNsa`는 테스트 APK에서 제공하는 모의 입력입니다. NSA 알림을 잠시 띄운 다음 지우며 통계에 쓰지 않습니다. Android 12에서는 알림 권한 부여 명령을 생략합니다. VPN 테스트는 `NetworkRequest`의 전송 유형 조합으로 분기 조건을 확인합니다. 실제 VPN 터널이나 망 설정을 만들지 않습니다.
+
+## v1.3.0 시험판 확인 범위
+
+- 단위 테스트 73개와 Android 16(API 36) 에뮬레이터 테스트 13개를 통과했습니다. 간격 경계, 잘못된 입력, 한도 변경, 자정 이후 횟수, 2단계 실행 조건, 셀·채널 구분, 주파수 환산, 위치 유효성, 시간대와 지도 좌표 변환을 검사했습니다. Debug·Local·Release Lint는 각각 오류 0개, 기존 경고 6개입니다.
+- Shizuku를 연결한 단일 SIM 에뮬레이터에서 간격 7분과 하루 5회를 직접 입력하고 앱을 다시 열어 설정이 유지되는지 확인했습니다. 첫 자동 재연결 뒤 한도를 1회로 낮췄을 때는 다음 SA 이탈에서 시도하지 않았습니다. 한도를 5회로 높여도 간격 5분이 남아 있을 때는 보류했고, 간격을 1분으로 줄이자 예고 뒤 두 번째 데이터 재연결을 실행했습니다. 두 시도 모두 모바일 데이터가 꺼졌다가 다시 켜졌습니다.
+- 좁은 화면과 넓은 화면에서 최근 기록 미리보기, 페이지 이동, 닫기, 7일·회선 필터와 다크 모드 표시를 확인했습니다. 단위 테스트에서 선택한 SIM의 자동 시도 100건과 밴드 변경 41건을 각각 집계해 목록 한도 40건이 총횟수에 영향을 주지 않는지 확인했습니다.
+- Android 16 에뮬레이터에서 LTE B42, SA n41과 모의 GPS 위치를 수신하고 앱에 도로 지도가 표시되는지 확인했습니다. 위치 기록만 끄면 위치 요청은 해제되고 셀과 채널은 유지됐습니다. 셀·위치 삭제로 해당 기록과 지도 캐시를 지운 뒤 기존 모드 기록 9개가 남는지 확인했습니다.
+- 화면 확인용 모의 관측 16건에서 셀 변경 12회, 채널 변경 10회, 밴드 변경 11회, 위치 15건을 확인했습니다. 같은 좌표의 앞뒤 기록, 같은 채널에서 셀만 바뀐 기록, 같은 셀에서 보조 밴드가 바뀐 기록을 비교했습니다. 네트워크가 끊겨도 관측 정보가 남고 재연결 후 배경 지도 로드를 재시도할 수 있었습니다. 모의 관측점은 공개 APK의 초기 데이터에 포함되지 않습니다.
+- DB 버전 2에서 3으로 올리며 `observations` 테이블과 시간 인덱스를 추가했습니다. 기존 `events`와 `spans`는 그대로 유지합니다. 지도 핀은 같은 시각과 회선의 위치가 있는 밴드 변경에만 표시합니다. 기존 밴드 설정으로 새 셀·위치 기록이 켜지지 않는지, 같은 날 201번째 지점도 올바른 묶음으로 여는지 검사했습니다.
+- 실제 폴드7, One UI 9, 국내 통신사망과 듀얼 SIM 환경은 검증하지 않았습니다. 통신망의 SA 선택 여부는 에뮬레이터 시험에서 판단할 수 없습니다.
 
 ## v1.2.0 시험판 확인 범위
 

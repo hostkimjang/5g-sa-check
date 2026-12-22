@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -84,7 +85,7 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
             minimumHeight = 44.dp
             isSelected = selected
             tap(if (selected) surface else Color.TRANSPARENT, 13) {
-                if (!selected) { days = value; go(1) }
+                if (!selected) { days = value; traceDay = null; selectedTime = null; go(1) }
             }
         }, weight = 1f)
     }
@@ -103,9 +104,14 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
         AlertDialog.Builder(this).setTitle("데이터 회선")
             .setSingleChoiceItems(labels.toTypedArray(), lines.indexOfFirst { it.id == filter } + 1) { d, index ->
                 filter = lines.getOrNull(index - 1)?.id
+                traceDay = null
+                selectedTime = null
                 d.dismiss()
                 go(1)
             }.show()
+    }
+    if (s?.timeline != null && (s.timeline.runs.isNotEmpty() || s.timeline.observed > 0)) {
+        timelinePanel(if (wide) right else left, s, s.timeline)
     }
     val usage = left.card()
     usage.label("모드별 체류 시간", 18, ink, 700)
@@ -113,7 +119,7 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
     if (s != null && s.measured > 0 && days > 1) dailyChart(left, s)
     if (s != null) {
         bandStats(left, s)
-        val recovery = right.card(if (wide) 0 else 14)
+        val recovery = right.card(if (wide && right.childCount == 0) 0 else 14)
         recovery.label("SA 이탈과 복귀", 18, ink, 700)
         fun pair(title: String, value: String) {
             val r = recovery.put(row(), top = 14)
@@ -138,7 +144,7 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
             recovery.label("실행 실패 ${s.failed}회  ·  미복귀 ${s.stayed}회  ·  확인 불가 ${s.unverified}회", 13, muted, top = 10)
         }
         recovery.label("자연 복귀는 SA 이탈 후 앱 재연결이나 데이터 꺼짐, 비행기 모드가 기록되지 않은 경우예요. 1.2.0부터 집계해요. 조작 뒤 SA가 보여도 이동이나 자연 복귀의 영향일 수 있어요.", 13, muted, top = 14)
-        if (s.recent.isNotEmpty()) history(right, s.recent, "최근 기록")
+        if (s.recent.isNotEmpty()) history(right, s.recent, "최근 기록", HISTORY_PREVIEW)
     }
 }
 
@@ -231,27 +237,74 @@ private fun MainActivity.bandStats(left: LinearLayout, s: Stats) {
     }
     if (!prefs.bands || !live.bandSession) card.put(action("밴드 기록 설정", Glyph.SETTINGS) { go(2) }, top = 13)
     if (s.bandHistory.isNotEmpty()) card.put(action("밴드 변경 이력", Glyph.CLOCK) {
-        val fmt = SimpleDateFormat("M/d HH:mm:ss", Locale.KOREA)
-        val items = s.bandHistory.map {
-            "${it.event.note}  ·  ${it.event.mode.mark}\n${fmt.format(Date(it.at))}  ·  ${it.line.label}"
-        }
-        AlertDialog.Builder(this).setTitle("최근 밴드 변경")
-            .setItems(items.toTypedArray(), null).setPositiveButton("닫기", null).show()
+        showHistory("최근 밴드 변경", s.bandHistory)
     }, top = 14)
 }
 
-fun MainActivity.history(parent: LinearLayout, records: List<Record>, title: String) {
+fun MainActivity.history(parent: LinearLayout, records: List<Record>, title: String, preview: Int = records.size) {
     val card = parent.card()
-    card.label(title, 17, ink, 700)
-    val fmt = SimpleDateFormat(if (days == 1 || title == "최근 변화") "HH:mm:ss"
-        else "M/d HH:mm", Locale.KOREA)
+    val heading = card.put(row())
+    heading.put(text(title, 17, ink, 700), weight = 1f)
+    if (records.size > preview) {
+        val more = heading.put(row())
+        more.pad(4, 8)
+        more.put(text("더 보기", 14, accent, 650))
+        more.icon(Glyph.NEXT, accent, 16, 3)
+        more.tap { showHistory(title, records) }
+    }
+    historyRows(card, records.take(preview), days > 1 && title != "최근 변화")
+}
+
+private fun MainActivity.historyRows(card: LinearLayout, records: List<Record>, withDate: Boolean) {
+    val fmt = SimpleDateFormat(if (withDate) "M/d HH:mm:ss" else "HH:mm:ss", Locale.KOREA)
     records.forEachIndexed { i, item ->
         if (i > 0) card.divider(13)
         val r = card.put(row(), top = 14)
         r.dot(markColor(item.event.mode), 8)
         val block = r.put(col(), left = 10, weight = 1f)
         block.label(item.event.description(), 14, ink, 600)
-        block.label(item.line.label, 12, muted, top = 3).single()
+        val sim = if (item.event.type == EventType.BAND_CHANGE)
+            "${item.event.mode.mark} · ${item.line.label}" else item.line.label
+        block.label(sim, 12, muted, top = 3).single()
         r.put(text(fmt.format(Date(item.at)), 12, muted), left = 5)
+        if (item.located) {
+            r.icon(Glyph.PIN, accent, 17, 5).contentDescription = "밴드 변경 위치"
+            r.tap { mapForBand(item) }
+        }
     }
+}
+
+private fun MainActivity.showHistory(title: String, records: List<Record>) {
+    showPages(title, records.historyPages()) { list, page -> historyRows(list, page, withDate = true) }
+}
+
+fun <T> MainActivity.showPages(title: String, pages: List<List<T>>,
+                               fill: (LinearLayout, List<T>) -> Unit) {
+    if (pages.isEmpty()) return
+    val list = col().apply { pad(22, 10) }
+    val scroll = ScrollView(this).apply { addView(list) }
+    val builder = AlertDialog.Builder(this)
+        .setTitle(title)
+        .setView(scroll)
+        .setPositiveButton("닫기", null)
+    if (pages.size > 1) builder.setNeutralButton("이전", null).setNegativeButton("다음", null)
+    val dialog = builder.show()
+    var page = 0
+    fun display(index: Int) {
+        if (index !in pages.indices) return
+        page = index
+        list.removeAllViews()
+        fill(list, pages[index])
+        scroll.scrollTo(0, 0)
+        if (pages.size > 1) {
+            dialog.setTitle("$title  ·  ${page + 1} / ${pages.size}")
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = page > 0
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = page < pages.lastIndex
+        }
+    }
+    if (pages.size > 1) {
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { display(page - 1) }
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { display(page + 1) }
+    }
+    display(0)
 }

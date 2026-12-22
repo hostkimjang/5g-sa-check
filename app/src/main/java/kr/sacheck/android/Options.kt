@@ -20,9 +20,18 @@ class Options(ctx: Context) {
     var allowVpn: Boolean
         get() = p.getBoolean("vpn_reconnect", false)
         set(value) = p.edit().putBoolean("vpn_reconnect", value).apply()
-    var bands: Boolean
-        get() = p.getBoolean("record_bands", false)
-        set(value) = p.edit().putBoolean("record_bands", value).apply()
+    // The old band-only preference must never enable cell aliases or location on upgrade.
+    var recording: Recording
+        get() = when {
+            !p.getBoolean("record_bands", false) -> Recording.OFF
+            !p.getBoolean("record_cells", false) -> Recording.BANDS
+            p.getBoolean("record_places", false) -> Recording.PLACES
+            else -> Recording.CELLS
+        }
+        set(value) = p.edit().putBoolean("record_bands", value >= Recording.BANDS)
+            .putBoolean("record_cells", value >= Recording.CELLS)
+            .putBoolean("record_places", value == Recording.PLACES).apply()
+    val bands get() = recording >= Recording.BANDS
     var waitMinutes: Int
         get() = p.getInt("wait", 3).coerceIn(1, 30)
         set(value) = p.edit().putInt("wait", value).apply()
@@ -78,18 +87,30 @@ class Options(ctx: Context) {
         if (onHold(id)) p.edit().remove("hold$id").apply()
     }
 
-    fun limit(): Limit = Limit(
+    fun autoLimit(setting: AutoLimit): Int =
+        setting.valueOrDefault(p.getInt(setting.key, setting.defaultValue))
+
+    fun setAutoLimit(setting: AutoLimit, value: Int) {
+        require(value in AutoLimit.range)
+        p.edit().putInt(setting.key, value).apply()
+    }
+
+    fun limit(day: LocalDate = LocalDate.now()): Limit = Limit(
         p.getLong("last", 0),
-        if (p.getString("day", "") == LocalDate.now().toString()) p.getInt("tries", 0) else 0
+        if (p.getString("day", "") == day.toString()) p.getInt("tries", 0) else 0,
+        autoLimit(AutoLimit.INTERVAL), autoLimit(AutoLimit.DAILY)
     )
 
     // Called before sending the request. A crash must not cause a second automatic attempt.
     fun reserve(id: Int, automatic: Boolean, radioSlot: Int = -1): Boolean {
         if (id < 0 || pendingRestore >= 0) return false
+        val day = LocalDate.now()
+        val budget = limit(day)
+        if (automatic && budget.remainingToday == 0) return false
         val next = p.edit().putLong("last", System.currentTimeMillis())
             .putInt("pending", id).putInt("pending_slot", radioSlot).putBoolean("hold$id", true)
-        if (automatic) next.putInt("tries", limit().attemptsToday + 1)
-            .putString("day", LocalDate.now().toString())
+        if (automatic) next.putInt("tries", budget.attemptsToday + 1)
+            .putString("day", day.toString())
         return next.commit()
     }
 }

@@ -1,7 +1,10 @@
 package kr.sacheck.android
 
-/** A report contains no cell identifier, operator code, coordinates or raw radio objects. */
-data class BandCell(val rat: Rat, val numbers: List<Int>, val secondary: Boolean, val at: Long) {
+/** Only the optional local cell alias and primary RF channel may leave BandMonitor. */
+data class BandCell(
+    val rat: Rat, val numbers: List<Int>, val secondary: Boolean, val at: Long,
+    val alias: String? = null, val channel: Int? = null
+) {
     val label: String? get() {
         val prefix = when (rat) { Rat.LTE -> "B"; Rat.NR -> "n"; else -> return null }
         return numbers.filter { it in 1..1024 }.distinct().sorted()
@@ -9,7 +12,10 @@ data class BandCell(val rat: Rat, val numbers: List<Int>, val secondary: Boolean
     }
 }
 
-data class BandReading(val active: Boolean = false, val key: String? = null) {
+data class BandReading(
+    val active: Boolean = false, val key: String? = null,
+    val alias: String? = null, val channel: Int? = null
+) {
     val label get() = key?.replace("+", " + ")
     val nrSecondary get() = key?.startsWith("B") == true && key.contains("+n")
 }
@@ -25,15 +31,23 @@ fun servingBands(mode: Mode, cells: List<BandCell>, registration: BandCell?, now
         else -> return empty
     }
     val fresh = cells.filter { now - it.at in 0..MAX_CELL_AGE }
-    val primaries = fresh.filter { !it.secondary && it.rat == rat }.mapNotNull { it.label }.distinct()
-    val registered = registration?.takeIf { it.rat == rat && !it.secondary }?.label
-    val primary = registered ?: primaries.singleOrNull() ?: return empty
+    val candidates = fresh.filter { !it.secondary && it.rat == rat }
+    val primary = registration?.takeIf { it.rat == rat && !it.secondary }
+    val reports = candidates.filter {
+        primary == null || (primary.alias == null || it.alias == primary.alias) &&
+            (primary.channel == null || it.channel == primary.channel) &&
+            (primary.label == null || it.label == primary.label)
+    }
+    val anchor = primary ?: candidates.singleOrNull()
+    val label = primary?.label ?: reports.mapNotNull { it.label }.distinct().singleOrNull()
     // Avoid joining a new registration to stale CA/NR data from another serving cell.
-    val secondary = if (primaries.size == 1 && primary == primaries.first()) {
+    val secondary = if (label != null && candidates.size == 1 && reports.singleOrNull()?.label == label) {
         fresh.filter { it.secondary && (it.rat == rat || it.rat == Rat.NR) }
-            .mapNotNull { it.label }.filter { it != primary }.distinct().sorted()
+            .mapNotNull { it.label }.filter { it != label }.distinct().sorted()
     } else emptyList()
-    return BandReading(true, (listOf(primary) + secondary).joinToString("+"))
+    val key = label?.let { (listOf(it) + secondary).joinToString("+") }
+    val fallback = reports.singleOrNull()?.takeIf { candidates.size == 1 }
+    return BandReading(true, key, anchor?.alias ?: fallback?.alias, anchor?.channel ?: fallback?.channel)
 }
 
 /** A missing callback during a brief handover does not add fictitious time to either band. */

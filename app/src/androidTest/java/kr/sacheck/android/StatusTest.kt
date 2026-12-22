@@ -18,6 +18,113 @@ import org.junit.Test
 class StatusTest {
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun bandOnlyUsersNeverOptInToCellOrCoordinateRecordingOnUpgrade() {
+        val name = "record_test_${System.nanoTime()}"
+        val isolated = object : ContextWrapper(ctx) {
+            override fun getSharedPreferences(key: String, mode: Int) = ctx.getSharedPreferences(name, mode)
+        }
+        try {
+            val opts = Options(isolated)
+            assertEquals(Recording.OFF, opts.recording)
+            ctx.getSharedPreferences(name, 0).edit().putBoolean("record_bands", true).commit()
+            assertEquals(Recording.BANDS, opts.recording)
+            opts.recording = Recording.PLACES
+            assertEquals(Recording.PLACES, Options(isolated).recording)
+            opts.recording = Recording.CELLS
+            assertEquals(Recording.CELLS, Options(isolated).recording)
+            opts.recording = Recording.OFF
+            assertFalse(opts.bands)
+            opts.recording = Recording.BANDS
+            assertEquals(Recording.BANDS, Options(isolated).recording)
+        } finally { ctx.deleteSharedPreferences(name) }
+    }
+
+    @Test fun earlierHistorySurvivesDatabaseUpgradeAndSelectiveLocationErasure() {
+        SQLiteDatabase.create(null as SQLiteDatabase.CursorFactory?).use { db ->
+            db.execSQL("CREATE TABLE spans (sub INTEGER, label TEXT, mode TEXT, start INTEGER, end INTEGER, band TEXT)")
+            db.execSQL("INSERT INTO spans VALUES (1,'TEST','LTE',1,54000,'B3')")
+            db.execSQL("CREATE TABLE events (sub INTEGER, label TEXT, at INTEGER, type TEXT, mode TEXT, duration INTEGER, note TEXT)")
+            db.execSQL("INSERT INTO events VALUES (1,'TEST',11000,'BAND_CHANGE','LTE',0,'B8 → B3')")
+            Journal.get(ctx).onUpgrade(db, 2, 3)
+            val original = Observation(Line(1, "TEST"), 123L, Signal(Mode.SA, "n78", "ABC", 620000),
+                Signal(Mode.NSA, "B3+n78", "DEF", 1500), Position(37.57, 126.98, 10, 4))
+            ObservationStore.insert(db, original)
+            ObservationStore.insert(db, original.copy(line = Line(2, "TEST 2")))
+            ObservationStore.insert(db, original.copy(at = 124L, point = null, before = null))
+            val result = mutableListOf<Observation>()
+            ObservationStore.read(db, 122, 124, 1) { result.add(it) }
+            assertEquals(2, result.size)
+            assertEquals(original, result.last())
+            assertNull(result.first().point)
+            assertNull(result.first().before)
+            result.clear()
+            ObservationStore.read(db, 122, 124, 1, 0) { result.add(it) }
+            assertEquals(listOf(original), result)
+            repeat(200) { ObservationStore.insert(db, original.copy(at = 130L + it)) }
+            result.clear()
+            ObservationStore.read(db, 122, 500, 1, 200) { result.add(it) }
+            assertEquals(listOf(original), result)
+            val page = ObservationStore.page(db, 122, 500, 1, 0, original.at)
+            assertEquals(200, page.offset)
+            assertEquals(201, page.total)
+            assertEquals(listOf(original), page.points)
+            db.execSQL("INSERT INTO events VALUES (1,'TEST',123,'BAND_CHANGE','SA',0,'B3 → n78')")
+            db.rawQuery(Journal.EVENTS_IN_RANGE, arrayOf("100", "12000")).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0, c.getInt(8))
+                assertTrue(c.moveToNext())
+                assertEquals(1, c.getInt(8))
+            }
+            assertEquals(203, db.delete("observations", null, null))
+            assertEquals("B3", db.compileStatement("SELECT band FROM spans").simpleQueryForString())
+            assertEquals("B8 → B3", db.compileStatement("SELECT note FROM events WHERE at=11000").simpleQueryForString())
+        }
+    }
+
+    @Test fun customLimitsSurviveRestartAndNeverResetReservationsWhenEdited() {
+        val file = "limit_test_${System.nanoTime()}"
+        val isolated = object : ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = ctx.getSharedPreferences(file, mode)
+        }
+        try {
+            val opts = Options(isolated)
+            opts.setAuto(Line(7, "SIM 2"))
+            opts.includeInitial = true
+            opts.waitMinutes = 5
+            assertEquals(Limit(0, 0), opts.limit())
+            assertTrue(opts.reserve(7, true))
+            opts.confirmed()
+            val recorded = opts.limit()
+            opts.setAutoLimit(AutoLimit.INTERVAL, 7)
+            opts.setAutoLimit(AutoLimit.DAILY, 1)
+            val restored = Options(isolated)
+            assertEquals(recorded.copy(intervalMinutes = 7, dailyCap = 1), restored.limit())
+            assertEquals(5, restored.waitMinutes)
+            assertEquals(7, restored.autoId)
+            assertTrue(restored.includeInitial)
+            assertTrue(restored.onHold(7))
+            assertFalse(restored.reserve(7, true, radioSlot = 1))
+            assertFalse(restored.reserve(8, true))
+            assertEquals(-1, restored.pendingRestore)
+            assertEquals(recorded.lastTry, restored.limit().lastTry)
+            assertTrue(restored.reserve(7, false))
+            restored.confirmed()
+            assertEquals(1, restored.limit().attemptsToday)
+            restored.setAutoLimit(AutoLimit.DAILY, 6)
+            assertEquals(5, restored.limit().remainingToday)
+            assertTrue(restored.reserve(7, true, radioSlot = 1))
+            restored.confirmed()
+            val tomorrow = restored.limit(java.time.LocalDate.now().plusDays(1))
+            assertEquals(0, tomorrow.attemptsToday)
+            assertEquals(6, tomorrow.remainingToday)
+            assertEquals(7, tomorrow.intervalMinutes)
+            assertEquals(restored.limit().lastTry, tomorrow.lastTry)
+            assertEquals(2, restored.limit().attemptsToday)
+        } finally {
+            ctx.deleteSharedPreferences(file)
+        }
+    }
+
     @Test fun radioApprovalAndPendingRecoveryAreBoundToTheTestedSimConfiguration() {
         val file = "options_test_${System.nanoTime()}"
         val isolated = object : ContextWrapper(ctx) {
@@ -173,15 +280,18 @@ class StatusTest {
         }
     }
 
-    @Test fun optionalCellAccessNeverRequestsBackgroundLocationIdentifiersOrNetworkAccess() {
+    @Test fun mapUsesNetworkButNoBackgroundLocationOrPhoneIdentifiers() {
         val perms = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
             .requestedPermissions.orEmpty().toSet()
-        listOf(Manifest.permission.INTERNET, Manifest.permission.READ_PHONE_NUMBERS,
+        listOf(Manifest.permission.READ_PHONE_NUMBERS,
             Manifest.permission.READ_CALL_LOG, Manifest.permission.ACCESS_BACKGROUND_LOCATION,
             Manifest.permission.MODIFY_PHONE_STATE
         ).forEach { assertFalse(it, it in perms) }
         assertTrue(Manifest.permission.ACCESS_FINE_LOCATION in perms)
         assertTrue(Manifest.permission.ACCESS_COARSE_LOCATION in perms)
+        assertTrue(Manifest.permission.INTERNET in perms)
+        assertFalse(android.security.NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted)
+        assertFalse(ctx.packageManager.getActivityInfo(android.content.ComponentName(ctx, MapActivity::class.java), 0).exported)
     }
 
     @Test fun syntheticNsaNotificationPreview() {
