@@ -1,0 +1,154 @@
+package kr.sacheck.android
+
+import java.time.Instant
+import java.time.ZoneId
+
+fun dayStart(now: Long, days: Int, zone: ZoneId = ZoneId.systemDefault()): Long =
+    Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusDays((days - 1).toLong())
+        .atStartOfDay(zone).toInstant().toEpochMilli()
+
+data class Segment(val line: Line, val mode: Mode, val start: Long, val end: Long, val band: String? = null)
+data class Record(val line: Line, val at: Long, val event: Event)
+
+fun Map<Mode, Long>.lteBased() = (this[Mode.LTE] ?: 0L) + (this[Mode.NSA] ?: 0L)
+
+class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneId.systemDefault()) {
+    val daily = linkedMapOf<Long, MutableMap<Mode, Long>>()
+    private val starts = mutableListOf<Long>()
+
+    init {
+        var day = Instant.ofEpochMilli(from).atZone(zone).toLocalDate()
+        val lastDay = Instant.ofEpochMilli(to).atZone(zone).toLocalDate()
+        while (day <= lastDay) {
+            val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
+            daily[start] = mutableMapOf()
+            starts.add(start)
+            day = day.plusDays(1)
+        }
+    }
+    val times = mutableMapOf<Mode, Long>()
+    val recent = mutableListOf<Record>()
+    val bandTimes = mutableMapOf<String, Long>()
+    val dailyBands = mutableMapOf<Long, MutableMap<String, Long>>()
+    val bandHistory = mutableListOf<Record>()
+    var bandChanges = 0
+        private set
+    var bandCovered = 0L
+        private set
+    val lteBased get() = times.lteBased()
+    val bandEligible get() = (times[Mode.SA] ?: 0L) + lteBased
+    val lines = linkedMapOf<Int, Line>()
+    var losses = 0
+    var returns = 0
+    var returnMs = 0L
+    var auto = 0
+    var manual = 0
+    var recovered = 0
+    var failed = 0
+    var stayed = 0
+    var unverified = 0
+    var longestLow = 0L
+        private set
+    private var lowStart = Long.MIN_VALUE
+    private var lowLine = -1
+    private var lowMs = 0L
+    val measured get() = times.filterKeys { it.counts }.values.sum()
+    val excluded get() = times.values.sum() - measured
+    val average get() = if (returns > 0) returnMs / returns else null
+
+    fun add(s: Segment) {
+        val startAt = maxOf(s.start, from)
+        val endAt = minOf(s.end, to)
+        val duration = endAt - startAt
+        if (duration <= 0) return
+        if (s.line.id >= 0) lines.putIfAbsent(s.line.id, s.line)
+        val included = filter == null || s.line.id == filter
+        // Journal supplies live and stored spans newest first. Join only adjacent readings
+        // on the same SIM, including NSA ↔ LTE handovers and the periodic DB checkpoints.
+        if (included && s.mode.fallback) {
+            lowMs = if (lowLine == s.line.id && endAt == lowStart) lowMs + duration else duration
+            lowStart = startAt
+            lowLine = s.line.id
+            longestLow = maxOf(longestLow, lowMs)
+        } else lowMs = 0
+        if (!included) return
+        times[s.mode] = (times[s.mode] ?: 0) + duration
+        if (s.mode.counts) {
+            // Concurrent primary and secondary bands each get their observed time.
+            // Count the wall-clock interval only once for coverage and mode percentages.
+            val labels = s.band?.takeIf { s.mode != Mode.OTHER }?.split('+')
+                ?.filter { it.isNotBlank() }?.distinct().orEmpty()
+            if (labels.isNotEmpty()) bandCovered += duration
+            fun addBands(bucket: MutableMap<String, Long>, dt: Long) {
+                labels.forEach { bucket[it] = (bucket[it] ?: 0L) + dt }
+            }
+            addBands(bandTimes, duration)
+            var end = to
+            for (index in starts.indices.reversed()) {
+                val start = starts[index]
+                if (s.end > start) {
+                    val dt = minOf(s.end, end) - maxOf(s.start, start, from)
+                    val bucket = daily.getValue(start)
+                    if (dt > 0) {
+                        bucket[s.mode] = (bucket[s.mode] ?: 0) + dt
+                        if (labels.isNotEmpty()) addBands(dailyBands.getOrPut(start) { mutableMapOf() }, dt)
+                    }
+                }
+                if (s.start >= start) break
+                end = start
+            }
+        }
+    }
+
+    // Records arrive newest first. Only the recent list is bounded, not the totals.
+    fun add(r: Record) {
+        if (r.at !in from..to) return
+        if (r.line.id >= 0) lines.putIfAbsent(r.line.id, r.line)
+        if (filter != null && r.line.id != filter) return
+        if (recent.size < 40 && r.event.type != EventType.LOSS) recent.add(r)
+        when (r.event.type) {
+            EventType.BAND_CHANGE -> {
+                bandChanges++
+                if (bandHistory.size < 40) bandHistory.add(r)
+            }
+            EventType.LOSS -> losses++
+            EventType.BACK -> { returns++; returnMs += r.event.duration }
+            EventType.MANUAL -> manual++
+            EventType.AUTO -> auto++
+            EventType.FAILED -> failed++
+            EventType.RECOVERED -> recovered++
+            EventType.STILL_LOW -> stayed++
+            EventType.UNVERIFIED -> unverified++
+            else -> Unit
+        }
+    }
+}
+
+fun Event.description(): String = when (type) {
+    EventType.BAND_CHANGE -> "밴드  $note"
+    EventType.MODE -> when (mode) {
+        Mode.SA -> "SA · 5G 단독 모드"
+        Mode.NSA -> "NSA · 비단독 모드 추정"
+        Mode.LTE -> "LTE · 4G"
+        else -> mode.label
+    }
+    EventType.LOSS -> "SA 이탈"
+    EventType.BACK -> "SA 복귀 · ${formatDuration(duration)} 소요"
+    EventType.AUTO -> "자동 재연결 시도"
+    EventType.MANUAL -> "수동 재연결 시도"
+    EventType.TOGGLED -> "데이터 다시 켬 · SA 확인 시작"
+    EventType.FAILED -> "재연결 실패 · $note"
+    EventType.RECOVERED -> "재연결 후 SA 확인 · ${formatDuration(duration)}"
+    EventType.STILL_LOW -> "90초 후에도 ${mode.mark}"
+    EventType.UNVERIFIED -> "재연결 결과 확인 불가"
+    EventType.SKIPPED -> "재연결 건너뜀"
+}
+
+fun formatDuration(ms: Long): String {
+    val sec = ms.coerceAtLeast(0L) / 1000
+    return when {
+        sec >= 3600 -> "${sec / 3600}시간 ${sec / 60 % 60}분"
+        sec >= 60 -> "${sec / 60}분 ${sec % 60}초"
+        else -> "${sec}초"
+    }
+}

@@ -1,0 +1,148 @@
+package kr.sacheck.android
+
+import android.graphics.Color
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+
+fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
+    val state = live
+    val r = state.reading
+    val enabled = state.running
+    val low = r.mode.fallback
+    val tint = if (enabled && r.mode.counts) markColor(r.mode, true) else mint
+    val panel = left.put(RadioArt(this, tint).apply {
+        background = shape(navy, 26)
+        clipToOutline = true
+    })
+    val hero = col().apply { pad(if (compact) 19 else 24, 23) }
+    panel.addView(hero, FrameLayout.LayoutParams(-1, -2))
+    if (enabled) {
+        hero.label(r.line.label, 15, heroInk, 550).single()
+        val mark = r.mode.mark
+        val size = if (mark.length <= 3 && r.mode.counts) 63 else 35
+        hero.label(mark, size, tint, 760, top = 16)
+        hero.label(r.mode.label, 17, Color.WHITE, 600, top = 2).apply {
+            setPadding(0,0,28.dp,0)
+        }
+        val time = hero.put(row(), top = 23)
+        time.icon(Glyph.CLOCK, heroInk, 16)
+        timer = time.put(text("", 14, heroInk, 500), left = 7)
+        val row = left.put(row(), top = 12)
+        row.put(action("데이터 설정", Glyph.SLIDERS, surface, ink) { open(internetSettings()) }, weight = 1f)
+        if (state.countdownEnd != null) {
+            row.put(action("건너뛰기", color = soft) { command(MonitorService.SKIP) }, left = 10, weight = 1f)
+        } else if (low) {
+            row.put(action("재연결", Glyph.REFRESH) { reconnect() }, left = 10, weight = 1f)
+        } else {
+            row.put(action("복귀 설정", Glyph.SETTINGS) { go(2) }, left = 10, weight = 1f)
+        }
+        if (state.countdownEnd != null || state.cycling || state.feedback.isNotBlank() || prefs.pendingRestore >= 0) {
+            val card = left.card()
+            when {
+                state.cycling -> card.label("데이터를 다시 연결하고 있어요.", 16, accent, 650)
+                prefs.pendingRestore >= 0 -> {
+                    card.label("모바일 데이터가 켜져 있는지 확인하세요.", 16, danger, 650)
+                    card.put(action("다시 확인", Glyph.REFRESH) { verifyRestore() }, top = 12)
+                }
+                state.countdownEnd != null -> {
+                    countdown = card.label("", 17, alertColor, 700)
+                    card.label("연결이 잠시 끊깁니다. 원하지 않으면 건너뛰세요.", 14, muted, top = 5)
+                }
+                else -> card.label(state.feedback, 15, ink, 550)
+            }
+        }
+        val detail = left.card()
+        val title = detail.put(row())
+        title.put(text("연결 정보", 17, ink, 700), weight = 1f)
+        title.put(text(r.route.label, 13, accent, 600))
+        detail.label(r.reason, 14, muted, top = 9)
+        if (prefs.bands) {
+            val info = when {
+                !preciseGranted() -> "정확한 위치 권한 필요"
+                !locationEnabled() -> "위치 기능 꺼짐"
+                !state.bandSession -> "밴드 기록 일시 중지"
+                r.band.label == null -> "단말에서 밴드를 확인할 수 없어요."
+                r.band.nrSecondary -> "${r.band.label}  ·  5G 보조 셀 보고됨"
+                else -> r.band.label.orEmpty()
+            }
+            detail.label("밴드  $info", 14, accent, 600, 9)
+        }
+        if (low) {
+            detail.divider(15)
+            val hint = when {
+                r.route.canOptIn && !prefs.allowVpn -> "VPN 사용 중 재연결이 꺼져 있어요. 복귀 설정에서 허용할 수 있어요."
+                r.block != null && r.route.vpn -> r.block
+                state.dismissed -> "SA로 복귀할 때까지 자동 시도는 쉬어요."
+                prefs.autoId != r.line.id -> if (prefs.notices) "${prefs.waitMinutes}분 이상 이어지면 한 번 알려드려요."
+                    else "SA 복귀 알림이 꺼져 있어요."
+                !state.leftSa && !prefs.includeInitial -> "SA에서 이탈한 뒤에만 자동으로 시도해요."
+                !alerts.canWarn() -> "재연결 안내 알림을 켜 주세요."
+                prefs.onHold(r.line.id) -> "SA 복귀 전에는 자동으로 반복하지 않아요."
+                shizukuState() != LinkState.READY -> "Shizuku가 연결되면 자동으로 시도해요."
+                r.block != null -> r.block
+                else -> prefs.limit().blocked(System.currentTimeMillis(), true)
+                    ?: "안전 조건이 ${prefs.waitMinutes}분간 유지되면 재연결을 예고해요."
+            }
+            detail.label(hint, 14, muted, top = 13)
+            if (r.route.canOptIn && !prefs.allowVpn) {
+                detail.put(action("복귀 설정", Glyph.SETTINGS) { go(2) }, top = 12)
+            }
+        }
+    } else {
+        hero.label("5G 모드 확인", 15, mint, 650)
+        hero.label("지금 쓰는 망을\n상단바에서", if (compact) 27 else 31, Color.WHITE, 750, top = 18)
+        hero.label("SA  ·  NSA  ·  LTE", 16, heroInk, 550, top = 12)
+        hero.put(action("실시간 감지 시작", Glyph.SIGNAL, mint, navy) { startMonitoring() }, top = 25)
+        val card = left.card()
+        card.label("감지에 필요한 권한", 17, ink, 700)
+        card.label("전화 권한으로 데이터 회선을 확인하고, 알림 권한으로 상단바에 모드를 표시해요.", 15, muted, top = 9)
+        card.label("위치 권한은 밴드 기록을 켤 때만 필요해요. 전화번호, 좌표와 기지국 ID는 저장하지 않아요.", 14, muted, top = 8)
+    }
+    if (enabled || (stats?.measured ?: 0) > 0) {
+        val card = right.card(if (wide) 0 else 14)
+        val top = card.put(row())
+        top.put(text("오늘의 연결", 18, ink, 700), weight = 1f)
+        val link = top.put(row())
+        link.pad(4, 6)
+        link.put(text("통계 보기", 14, accent, 650))
+        link.icon(Glyph.NEXT, accent, 16, 3)
+        link.tap { go(1) }
+        distribution(card, stats, true)
+        val events = stats?.recent.orEmpty()
+        if (events.isNotEmpty()) history(right, events.take(4), "최근 변화")
+    } else {
+        val guide = right.card(if (wide) 0 else 14)
+        guide.label("표시 읽는 법", 17, ink, 700)
+        listOf(Mode.SA to "5G 단독 모드", Mode.NSA to "LTE 기반 5G 표시 · 추정", Mode.LTE to "4G LTE 연결").forEach { (mode, label) ->
+            val row = guide.put(row(), top = 16)
+            row.dot(markColor(mode))
+            row.put(text(mode.mark, 15, ink, 700), left = 10, w = 48.dp)
+            row.put(text(label, 14, muted), weight = 1f)
+        }
+        guide.divider(16)
+        guide.label("감지만 사용할 때는 Shizuku가 필요 없어요.", 14, muted, top = 14)
+    }
+}
+
+fun MainActivity.verifyRestore() {
+    val id = prefs.pendingRestore
+    val ok = try {
+        id >= 0 && canReadPhone() && managerFor(id).isDataEnabled
+    } catch (_: SecurityException) {
+        false
+    } catch (_: UnsupportedOperationException) {
+        false
+    }
+    if (ok) {
+        prefs.confirmed()
+        changed()
+        toast("모바일 데이터가 켜져 있어요.")
+    } else {
+        dialog("데이터 설정 확인", "이전 회선에서 데이터가 켜졌는지 확인하지 못했어요. 직접 확인한 뒤 경고를 닫을 수 있습니다. 자동으로 데이터를 켜지 않습니다.", "확인 완료") {
+            prefs.confirmed()
+            prefs.setAuto(Line.NONE)
+            changed()
+        }
+    }
+}

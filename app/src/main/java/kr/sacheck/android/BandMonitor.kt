@@ -1,0 +1,103 @@
+package kr.sacheck.android
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Build
+import android.os.SystemClock
+import android.telephony.AccessNetworkConstants
+import android.telephony.CellIdentity
+import android.telephony.CellIdentityLte
+import android.telephony.CellIdentityNr
+import android.telephony.CellInfo
+import android.telephony.NetworkRegistrationInfo
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+
+fun Context.preciseGranted() = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+    PackageManager.PERMISSION_GRANTED
+fun Context.locationEnabled() = getSystemService(LocationManager::class.java)?.isLocationEnabled == true
+fun Context.canReadBands() = canReadPhone() && preciseGranted() && locationEnabled()
+
+@Suppress("DEPRECATION")
+private fun NetworkRegistrationInfo.registered() =
+    if (Build.VERSION.SDK_INT >= 34) isNetworkRegistered else isRegistered
+
+private fun CellIdentity.bandCell(secondary: Boolean, at: Long): BandCell? = when (this) {
+    is CellIdentityNr -> BandCell(Rat.NR, bands.toList(), secondary, at)
+    is CellIdentityLte -> BandCell(Rat.LTE, bands.toList(), secondary, at)
+    else -> null
+}
+
+/** Only listen on the current subscription. getAllCellInfo can combine both SIMs. */
+@SuppressLint("MissingPermission")
+class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
+    private var phone: TelephonyManager? = null
+    private var callback: Cells? = null
+    private var reports: List<BandCell> = emptyList()
+    private var nextRequest = 0L
+
+    private inner class Cells : TelephonyCallback(), TelephonyCallback.CellInfoListener {
+        override fun onCellInfoChanged(info: List<CellInfo>) {
+            if (callback !== this || !ctx.canReadBands()) return
+            val next = info.mapNotNull { cell ->
+                val status = cell.cellConnectionStatus
+                val secondary = status == CellInfo.CONNECTION_SECONDARY_SERVING
+                if (!secondary && status != CellInfo.CONNECTION_PRIMARY_SERVING && !cell.isRegistered)
+                    return@mapNotNull null
+                runCatching { cell.cellIdentity.bandCell(secondary, cell.timestampMillis) }.getOrNull()
+            }
+            val latest = reports.maxOfOrNull { it.at } ?: 0L
+            if (next.isNotEmpty() && next.maxOf { it.at } < latest) return
+            if (next != reports) { reports = next; changed() }
+        }
+    }
+
+    fun watch(target: TelephonyManager?) {
+        if (phone === target) return
+        stop()
+        if (target == null || !ctx.canReadBands()) return
+        phone = target
+        val cb = Cells()
+        callback = cb
+        // Some devices only support service-state lookup or explicit update requests.
+        runCatching { target.registerTelephonyCallback(ctx.mainExecutor, cb) }
+    }
+
+    fun read(mode: Mode): BandReading {
+        val tm = phone ?: return BandReading()
+        val cb = callback ?: return BandReading()
+        if (!ctx.canReadBands()) { stop(); return BandReading() }
+        val now = SystemClock.elapsedRealtime()
+        if (!mode.counts || mode == Mode.OTHER) {
+            reports = emptyList()
+            return BandReading(active = true)
+        }
+        if (now >= nextRequest) {
+            nextRequest = now + MINUTE
+            runCatching {
+                tm.requestCellInfoUpdate(ctx.mainExecutor, object : TelephonyManager.CellInfoCallback() {
+                    override fun onCellInfo(info: List<CellInfo>) { cb.onCellInfoChanged(info) }
+                })
+            }
+        }
+        val registration = runCatching {
+            tm.serviceState?.networkRegistrationInfoList?.firstOrNull {
+                it.transportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN &&
+                    (it.domain and NetworkRegistrationInfo.DOMAIN_PS) != 0 && it.registered()
+            }?.cellIdentity?.bandCell(false, now)
+        }.getOrNull()
+        return servingBands(mode, reports, registration, now)
+    }
+
+    fun stop() {
+        val cb = callback
+        callback = null
+        if (cb != null) runCatching { phone?.unregisterTelephonyCallback(cb) }
+        reports = emptyList()
+        nextRequest = 0L
+        phone = null
+    }
+}

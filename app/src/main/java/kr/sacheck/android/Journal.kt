@@ -1,0 +1,141 @@
+package kr.sacheck.android
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import java.util.concurrent.Executors
+import kotlin.math.abs
+
+/** All writes, live interval accounting and queries share one ordered background queue. */
+class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 2) {
+    private val bandChanges = BandTransitions()
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var open: Reading? = null
+    private var startMono = 0L
+    private var startWall = 0L
+    private var lastPurge = 0L
+    @Volatile var unavailable = false
+        private set
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE spans (sub INTEGER, label TEXT, mode TEXT, start INTEGER, end INTEGER, band TEXT)")
+        db.execSQL("CREATE INDEX spans_end ON spans(end)")
+        db.execSQL("CREATE TABLE events (sub INTEGER, label TEXT, at INTEGER, type TEXT, mode TEXT, duration INTEGER, note TEXT)")
+        db.execSQL("CREATE INDEX event_time ON events(at)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE spans ADD COLUMN band TEXT")
+    }
+
+    private fun segment(wall: Long, mono: Long): Segment? {
+        val r = open ?: return null
+        val duration = (mono - startMono).coerceAtLeast(0)
+        // A wall clock correction must never fabricate a long connection.
+        val end = if (abs(wall - startWall - duration) > 5000) wall else startWall + duration
+        return Segment(r.line, r.mode, end - duration, end, r.band.key)
+    }
+
+    fun track(r: Reading?, events: List<Event> = emptyList(), eventLine: Line? = r?.line) {
+        val wall = System.currentTimeMillis()
+        val mono = SystemClock.elapsedRealtime()
+        io.execute {
+            val prev = open
+            val bandEvent = bandChanges.observe(r, mono)
+            val changed = prev?.line != r?.line || prev?.mode != r?.mode || prev?.band != r?.band
+            val flush = changed || mono - startMono >= 5 * MINUTE
+            val span = if (flush) segment(wall, mono) else null
+            if (flush) {
+                // Keep adjacent spans contiguous despite rounding between the two clocks.
+                startWall = span?.end ?: wall
+                startMono = mono
+                open = r
+            }
+            if (span == null && events.isEmpty() && bandEvent == null && wall - lastPurge < 6 * 60 * MINUTE) return@execute
+            try {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    if (span != null && span.end > span.start) {
+                        db.execSQL("INSERT INTO spans VALUES(?,?,?,?,?,?)", arrayOf<Any?>(
+                            span.line.id, span.line.label, span.mode.name, span.start, span.end, span.band
+                        ))
+                    }
+                    fun insert(line: Line, evt: Event) {
+                        db.execSQL("INSERT INTO events VALUES(?,?,?,?,?,?,?)", arrayOf<Any>(
+                            line.id, line.label, wall, evt.type.name, evt.mode.name, evt.duration, evt.note
+                        ))
+                    }
+                    if (eventLine != null) events.forEach { insert(eventLine, it) }
+                    if (r != null && bandEvent != null) insert(r.line, bandEvent)
+                    if (wall - lastPurge >= 6 * 60 * MINUTE) {
+                        val cutoff = arrayOf(dayStart(wall, 30).toString())
+                        db.delete("spans", "end <= ?", cutoff)
+                        db.delete("events", "at < ?", cutoff)
+                        lastPurge = wall
+                    }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                unavailable = false
+            } catch (_: android.database.SQLException) { unavailable = true }
+        }
+    }
+
+    fun query(days: Int, filter: Int?, done: (Stats?) -> Unit) {
+        val wall = System.currentTimeMillis()
+        val mono = SystemClock.elapsedRealtime()
+        io.execute {
+            val stats = Stats(dayStart(wall, days), wall, filter)
+            try {
+                val db = readableDatabase
+                val range = arrayOf(stats.from.toString(), wall.toString())
+                segment(wall, mono)?.let(stats::add)
+                db.rawQuery("SELECT * FROM spans WHERE end > ? AND start <= ? ORDER BY end DESC", range).use { c ->
+                    while (c.moveToNext()) {
+                        stats.add(Segment(Line(c.getInt(0), c.getString(1)), Mode.valueOf(c.getString(2)),
+                            c.getLong(3), c.getLong(4), c.getString(5)))
+                    }
+                }
+                db.rawQuery("SELECT * FROM events WHERE at BETWEEN ? AND ? ORDER BY at DESC, rowid DESC", range).use { c ->
+                    while (c.moveToNext()) {
+                        stats.add(Record(Line(c.getInt(0), c.getString(1)), c.getLong(2),
+                            Event(EventType.valueOf(c.getString(3)), Mode.valueOf(c.getString(4)),
+                                c.getLong(5), c.getString(6))))
+                    }
+                }
+                main.post { done(stats) }
+            } catch (_: android.database.SQLException) { main.post { done(null) } }
+        }
+    }
+
+    fun clear(done: (Boolean) -> Unit) {
+        val wall = System.currentTimeMillis()
+        val mono = SystemClock.elapsedRealtime()
+        io.execute {
+            try {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    db.delete("events", null, null)
+                    db.delete("spans", null, null)
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                startMono = mono
+                startWall = wall
+                bandChanges.clear()
+                unavailable = false
+                main.post { done(true) }
+            } catch (_: android.database.SQLException) { main.post { done(false) } }
+        }
+    }
+
+    companion object {
+        private var shared: Journal? = null
+        @Synchronized fun get(context: Context): Journal = shared ?: Journal(context.applicationContext)
+            .also { shared = it }
+    }
+}

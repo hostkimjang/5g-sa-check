@@ -1,0 +1,98 @@
+package kr.sacheck.android
+
+import java.time.Instant
+import java.time.ZoneId
+import org.junit.Assert.*
+import org.junit.Test
+
+class StatisticsTest {
+    private val seoul = ZoneId.of("Asia/Seoul")
+    private val midnight = Instant.parse("2026-12-21T15:00:00Z").toEpochMilli()
+    private val a = Line(8, "SIM 1")
+    private val b = Line(9, "SIM 2")
+
+    @Test fun todayIsLocalAndClipsEarlierIntervals() {
+        assertEquals(midnight, dayStart(midnight + MINUTE, 1, seoul))
+        assertEquals(midnight - 6L * 24 * 60 * MINUTE, dayStart(midnight + MINUTE, 7, seoul))
+        val s = Stats(midnight, midnight + MINUTE, null, seoul)
+        s.add(Segment(a, Mode.SA, midnight - MINUTE, midnight + 20_000))
+        s.add(Segment(a, Mode.NSA, midnight + 20_000, midnight + 2 * MINUTE))
+        s.add(Segment(a, Mode.LTE, midnight, midnight))
+        assertEquals(MINUTE, s.measured)
+        assertEquals(20_000L, s.times[Mode.SA])
+        assertEquals(40_000L, s.times[Mode.NSA])
+    }
+
+    @Test fun stackedDailyColumnsSplitASingleIntervalAtMidnight() {
+        val s = Stats(midnight - MINUTE, midnight + MINUTE, null, seoul)
+        s.add(Segment(a, Mode.LTE, midnight - 8000, midnight + 32_000))
+        assertEquals(40_000L, s.measured)
+        assertEquals(listOf(8000L,32_000L), s.daily.values.map { it.getValue(Mode.LTE) })
+    }
+
+    @Test fun longestIncludesLiveStuckLteAndMergesCheckpointsAcrossNsa() {
+        val s = Stats(midnight, midnight + 12 * MINUTE, null, seoul)
+        s.add(Segment(a, Mode.LTE, midnight + 10 * MINUTE, midnight + 13 * MINUTE))
+        s.add(Segment(a, Mode.LTE, midnight + 5 * MINUTE, midnight + 10 * MINUTE))
+        s.add(Segment(a, Mode.NSA, midnight - MINUTE, midnight + 5 * MINUTE))
+        assertEquals(12 * MINUTE, s.longestLow)
+        assertNull(s.average)
+    }
+
+    @Test fun longestNeverJoinsDifferentSimsGapsOrDisabledData() {
+        for (filter in listOf(null, a.id, b.id)) {
+            val s = Stats(0, 20_000, filter, seoul)
+            s.add(Segment(a, Mode.LTE, 17_000, 20_000))
+            s.add(Segment(b, Mode.NSA, 13_000, 17_000))
+            s.add(Segment(a, Mode.NSA, 10_000, 13_000))
+            s.add(Segment(a, Mode.OFF, 9_000, 10_000))
+            s.add(Segment(a, Mode.LTE, 6_000, 9_000))
+            s.add(Segment(a, Mode.LTE, 2_000, 5_000))
+            assertEquals(if (filter == a.id) 3000L else 4000L, s.longestLow)
+        }
+    }
+
+    @Test fun offAndUnknownDoNotDiluteSaShareAndFilterKeepsOtherSimAvailable() {
+        val s = Stats(0, 10_000, 8)
+        s.add(Segment(a, Mode.SA, 0, 1000))
+        s.add(Segment(a, Mode.OFF, 1000, 4000))
+        s.add(Segment(a, Mode.UNKNOWN, 4000, 5500))
+        s.add(Segment(b, Mode.LTE, 5500, 10_000))
+        s.add(Record(b, 6000, Event(EventType.LOSS, Mode.LTE)))
+        assertEquals(1000L, s.measured)
+        assertEquals(4500L, s.excluded)
+        assertEquals(2, s.lines.size)
+        assertEquals(0, s.losses)
+        assertNull(s.average)
+    }
+
+    @Test fun togglesAreNotRecoveriesAndHistoryLimitDoesNotChangeTotals() {
+        val s = Stats(1, 9000, null)
+        fun record(type: EventType, ms: Long = 0) = s.add(Record(a, 200, Event(type, Mode.SA, ms)))
+        repeat(45) { record(EventType.LOSS); record(EventType.MODE) }
+        record(EventType.AUTO)
+        record(EventType.MANUAL)
+        record(EventType.TOGGLED)
+        assertEquals(0, s.recovered)
+        record(EventType.RECOVERED)
+        record(EventType.BACK, 1000)
+        record(EventType.BACK, 3000)
+        assertEquals(1, s.recovered)
+        assertEquals(45, s.losses)
+        assertEquals(40, s.recent.size)
+        assertEquals(2000L, s.average)
+        assertEquals(1, s.manual)
+        assertEquals(1, s.auto)
+    }
+
+    @Test fun emptyAndCrossBoundaryEventsAreNotAddedTwice() {
+        val s = Stats(1000, 5000, null)
+        s.add(Record(a, 999, Event(EventType.AUTO, Mode.LTE)))
+        s.add(Record(a, 5001, Event(EventType.AUTO, Mode.LTE)))
+        assertTrue(s.recent.isEmpty())
+        assertEquals(0, s.auto)
+        assertEquals("0초", formatDuration(-100))
+        assertEquals("1분 3초", formatDuration(63_000))
+        assertEquals("2시간 5분", formatDuration(125 * MINUTE))
+    }
+}

@@ -1,0 +1,229 @@
+package kr.sacheck.android
+
+/** The packet radio, the carrier's icon and the Internet route answer different questions. */
+enum class Rat { NR, LTE, OTHER, UNKNOWN }
+enum class Badge { FIVE_G, OTHER, MISSING }
+
+enum class Mode(val mark: String, val label: String, val counts: Boolean = false) {
+    SA("SA", "5G 단독 모드", true),
+    NSA("NSA", "5G 비단독 모드 · 추정", true),
+    LTE("LTE", "4G LTE", true),
+    OTHER("기타", "그 외 이동통신망", true),
+    UNKNOWN("확인 중", "망 정보를 기다리고 있어요"),
+    OFF("꺼짐", "모바일 데이터 꺼짐"),
+    AIRPLANE("비행기", "비행기 모드"),
+    NO_SIM("SIM 없음", "데이터 SIM을 확인해 주세요");
+
+    val fallback get() = this == NSA || this == LTE
+}
+
+fun classify(
+    hasLine: Boolean,
+    airplane: Boolean,
+    enabled: Boolean?,
+    packet: Rat,
+    displayBase: Rat,
+    badge: Badge,
+): Mode = when {
+    airplane -> Mode.AIRPLANE
+    !hasLine -> Mode.NO_SIM
+    enabled == false -> Mode.OFF
+    packet == Rat.NR -> Mode.SA
+    packet == Rat.OTHER -> Mode.OTHER
+    packet != Rat.LTE -> Mode.UNKNOWN
+    // Wait for the display callback for *this* subscription. A delayed NR indicator from SA
+    // mustn't be paired with a fresh LTE reading while a handover is in flight.
+    badge == Badge.MISSING || displayBase != Rat.LTE -> Mode.UNKNOWN
+    badge == Badge.FIVE_G -> Mode.NSA
+    else -> Mode.LTE
+}
+
+data class Line(val id: Int, val label: String) {
+    companion object { val NONE = Line(-1, "데이터 SIM 대기 중") }
+}
+
+enum class Route(val label: String, val vpn: Boolean = false) {
+    MOBILE("모바일 데이터"), WIFI("Wi-Fi 사용 중"),
+    VPN_MOBILE("VPN · 모바일 데이터", true), VPN_WIFI("VPN · Wi-Fi", true),
+    VPN_UNKNOWN("VPN · 경로 미확인", true), VPN_MIXED("VPN · 복수 경로", true),
+    OTHER("다른 연결 사용 중"), NONE("인터넷 경로 없음");
+
+    val canOptIn get() = this == VPN_MOBILE || this == VPN_UNKNOWN
+}
+
+fun transport(vpn: Boolean, mobile: Boolean, wifi: Boolean, wired: Boolean): Route = when {
+    !vpn && wifi -> Route.WIFI
+    !vpn && mobile && !wired -> Route.MOBILE
+    !vpn -> Route.OTHER
+    wired || (wifi && mobile) -> Route.VPN_MIXED
+    wifi -> Route.VPN_WIFI
+    mobile -> Route.VPN_MOBILE
+    else -> Route.VPN_UNKNOWN
+}
+
+data class Reading(
+    val line: Line = Line.NONE,
+    val mode: Mode = Mode.UNKNOWN,
+    val route: Route = Route.NONE,
+    val reason: String = "모바일 망 정보를 받는 중이에요.",
+    val block: String? = "회선을 확인하고 있어요.",
+    val manualBlock: String? = block,
+    val band: BandReading = BandReading(),
+)
+
+enum class EventType {
+    MODE, LOSS, BACK, AUTO, MANUAL, TOGGLED, FAILED, RECOVERED, STILL_LOW, UNVERIFIED, SKIPPED, BAND_CHANGE
+}
+
+data class Event(
+    val type: EventType, val mode: Mode, val duration: Long = 0, val note: String = ""
+)
+
+const val MINUTE = 60_000L
+const val COUNTDOWN = 15_000L
+const val OBSERVE_AFTER = 90_000L
+const val AUTO_COOLDOWN = 30 * MINUTE
+const val DAILY_CAP = 3
+
+/** Pure, monotonic state machine, one active data subscription at a time. */
+class FallbackTracker {
+    var line = -1
+        private set
+    var mode = Mode.UNKNOWN
+        private set
+    var modeSince = 0L
+        private set
+    var lowSince: Long? = null
+        private set
+    var leftSa = false
+        private set
+    var dismissed = false
+        private set
+    var notified = false
+        private set
+    private var lastKnown: Mode? = null
+    private var gap: Long? = null
+    private var safeSince: Long? = null
+    private var safeRoute: Route? = null
+    private var lostAt: Long? = null
+    private var pendingAt: Long? = null
+
+    fun observe(r: Reading, now: Long): List<Event> {
+        val events = mutableListOf<Event>()
+        val changeLine = line != r.line.id
+        if (changeLine) {
+            line = r.line.id
+            lastKnown = null
+            pendingAt = null
+            gap = null
+            resetEpisode()
+        }
+        if (changeLine || mode != r.mode) {
+            mode = r.mode
+            modeSince = now
+            if (line >= 0) events.add(Event(EventType.MODE, mode))
+        }
+        if (!mode.counts) {
+            if (gap == null) gap = now
+            safeSince = null
+        }
+        // Bridge brief radio resets, including our own data cycle. Never continue a timer
+        // across a long period without a reading, a SIM change or a monitoring stop.
+        if (gap?.let { now - it > 45_000L } == true) {
+            lastKnown = null
+            resetEpisode()
+        }
+        if (mode.counts) {
+            gap = null
+            if (mode.fallback) {
+                if (lowSince == null) {
+                    lowSince = now
+                    leftSa = lastKnown == Mode.SA
+                    if (leftSa) {
+                        lostAt = now
+                        events.add(Event(EventType.LOSS, mode))
+                    }
+                }
+                if (r.block != null) safeSince = null
+                else if (safeSince == null || safeRoute != r.route) safeSince = now
+                safeRoute = r.route
+            } else {
+                if (mode == Mode.SA) {
+                    lostAt?.let { events.add(Event(EventType.BACK, mode, now - it)) }
+                }
+                resetEpisode()
+            }
+            lastKnown = mode
+        }
+        pendingAt?.let { start ->
+            val age = now - start
+            val type = when {
+                age > OBSERVE_AFTER + 10_000L -> EventType.UNVERIFIED
+                mode == Mode.SA && age <= OBSERVE_AFTER -> EventType.RECOVERED
+                age >= OBSERVE_AFTER -> if (mode.fallback) EventType.STILL_LOW else EventType.UNVERIFIED
+                else -> null
+            }
+            if (type != null) {
+                events.add(Event(type, mode, age))
+                pendingAt = null
+            }
+        }
+        return events
+    }
+
+    private fun resetEpisode() {
+        lowSince = null
+        safeSince = null
+        lostAt = null
+        leftSa = false
+        dismissed = false
+        notified = false
+    }
+
+    fun needsNotice(now: Long, wait: Long): Boolean =
+        mode.fallback && !dismissed && !notified && lowSince?.let { now - it >= wait } == true
+
+    fun markNotified() { notified = true }
+    fun remainingSafeWait(now: Long, wait: Long) = safeSince?.let { it + wait - now }
+
+    fun canSchedule(now: Long, wait: Long, includeInitial: Boolean): Boolean =
+        mode.fallback && !dismissed && (leftSa || includeInitial) &&
+            pendingAt == null && safeSince?.let { now - it >= wait } == true
+
+    fun skip() { dismissed = true }
+    fun awaitResult(now: Long) { pendingAt = now }
+    fun remainingObservation(now: Long): Long? = pendingAt?.let { it + OBSERVE_AFTER - now }
+}
+
+/** Wall times survive process restarts. A backward clock change mustn't create extra attempts. */
+data class Limit(val lastTry: Long, val attemptsToday: Int) {
+    fun blocked(nowWall: Long, automatic: Boolean): String? {
+        val delay = if (automatic) AUTO_COOLDOWN else MINUTE
+        return when {
+            lastTry > 0 && nowWall - lastTry < delay ->
+                if (automatic) "재연결 후 30분 동안 쉬고 있어요." else "1분 뒤 다시 시도해 주세요."
+            automatic && attemptsToday >= DAILY_CAP -> "오늘 자동 재연결 3회를 모두 사용했어요."
+            else -> null
+        }
+    }
+}
+
+/** All checks must be positive. No fall-through to another SIM or to a global data command. */
+data class Guard(
+    val active: Int, val default: Int, val enabled: Boolean, val airplane: Boolean,
+    val route: Route, val idle: Boolean, val roaming: Boolean, val connected: Boolean,
+) {
+    fun blocked(target: Int, allowVpn: Boolean = false, automatic: Boolean = true): String? = when {
+        target < 0 || active != target || default != target -> "기본 SIM과 실제 데이터 SIM이 같아야 해요."
+        airplane || !enabled -> "비행기 모드와 모바일 데이터 설정을 확인하세요."
+        !idle -> "통화 중에는 재연결하지 않아요."
+        roaming -> "로밍 중에는 재연결하지 않아요."
+        route == Route.WIFI || route == Route.VPN_WIFI -> "Wi-Fi를 사용하는 동안은 재연결을 보류해요."
+        route == Route.VPN_MIXED -> "VPN의 연결 경로가 여러 개이거나 유선 연결이 있어 재연결을 보류해요."
+        route.vpn && !allowVpn -> "설정에서 ‘VPN 사용 중 재연결 허용’을 켜 주세요."
+        route == Route.VPN_UNKNOWN && automatic -> "VPN의 연결 경로가 보이지 않아 수동 재연결만 가능해요."
+        !route.vpn && route != Route.MOBILE -> "모바일 데이터를 주 연결로 쓸 때만 시도해요."
+        !connected -> "데이터 연결이 안정된 뒤 다시 시도하세요."
+        else -> null
+    }
+}

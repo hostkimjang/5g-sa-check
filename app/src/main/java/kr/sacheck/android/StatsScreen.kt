@@ -1,0 +1,250 @@
+package kr.sacheck.android
+
+import android.app.AlertDialog
+import android.graphics.Color
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val groups = listOf(Mode.SA, Mode.LTE, Mode.OTHER)
+private fun Map<Mode, Long>.groupTime(mode: Mode) = if (mode == Mode.LTE) lteBased() else this[mode] ?: 0L
+private fun Mode.groupTitle() = if (this == Mode.LTE) "LTE 기반" else mark
+private fun percent(ms: Long, total: Long): String {
+    if (total == 0L) return "—"
+    val share = 100.0 * ms / total
+    return when {
+        ms == 0L -> "0%"
+        share < .1 -> "<0.1%"
+        ms != total && share > 99.9 -> ">99.9%"
+        else -> String.format(Locale.KOREA, "%.1f%%", share)
+    }
+}
+
+fun MainActivity.distribution(card: LinearLayout, s: Stats?, brief: Boolean) {
+    if (s == null) {
+        card.label(if (loading) "기록을 불러오고 있어요." else "기록을 읽지 못했어요.", 14, muted, top = 15)
+        return
+    }
+    if (s.measured == 0L) {
+        card.label("아직 측정한 연결 시간이 없어요.", 15, muted, top = 15)
+        if (s.excluded > 0) card.label("집계 제외  ${formatDuration(s.excluded)}", 13, muted, top = 9)
+        return
+    }
+    val summary = card.put(row(), top = 9)
+    summary.put(text("SA 비율", 14, muted, 550))
+    summary.put(text(percent(s.times[Mode.SA] ?: 0, s.measured), 28, accent, 750), left = 8, weight = 1f)
+    summary.put(text(formatDuration(s.measured), 13, muted))
+    val bar = card.put(row(), top = 13, h = 13.dp)
+    bar.background = shape(faint, 8)
+    bar.clipToOutline = true
+    for (mode in groups) {
+        val amount = s.times.groupTime(mode)
+        if (amount > 0) {
+            bar.put(View(this).apply { setBackgroundColor(markColor(mode)) },
+                weight = amount.toFloat() / s.measured, h = -1)
+        } else if (mode == Mode.OTHER) continue
+        val r = card.put(row(), top = 14)
+        r.dot(markColor(mode))
+        r.put(text(mode.groupTitle(), 15, ink, 650), left = 9, weight = 1f)
+        r.put(text(formatDuration(amount), 14, muted, 500))
+        r.put(text(percent(amount, s.measured), 14, ink, 650).apply { gravity = Gravity.END },
+            w = (if (compact) 68 else 78).dp)
+        if (mode == Mode.LTE) {
+            val breakdown = card.put(col(), left = 18, top = 5)
+            listOf(Mode.NSA to "NSA 추정", Mode.LTE to "LTE 표시").forEach { (m, name) ->
+                val value = s.times[m] ?: 0L
+                val part = breakdown.put(row(), top = 6)
+                part.dot(markColor(m), 6)
+                part.put(text(name, 13, muted, 500), left = 7, weight = 1f)
+                part.put(text(formatDuration(value), 13, muted))
+                part.put(text(percent(value, s.measured), 13, muted).apply { gravity = Gravity.END },
+                    w = (if (compact) 68 else 78).dp)
+            }
+        }
+    }
+    if (!brief) {
+        card.divider(16)
+        card.label("집계 제외  ${formatDuration(s.excluded)}", 14, muted, 550, 14)
+        card.label("LTE 기반은 NSA 추정과 LTE 표시의 합계예요. 비율은 전체 측정 시간 기준입니다. Wi-Fi를 써도 등록된 모바일 망은 포함하고, 데이터 꺼짐·비행기 모드·확인 불가 시간은 제외해요.", 13, muted, top = 7)
+    }
+}
+
+fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
+    val s = stats
+    val range = left.put(row())
+    range.background = shape(faint, 16)
+    range.pad(4, 4)
+    listOf(1 to "오늘", 7 to "7일", 30 to "30일").forEach { (value, title) ->
+        val selected = days == value
+        range.put(text(title, 15, if (selected) accent else muted, 650).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = 44.dp
+            isSelected = selected
+            tap(if (selected) surface else Color.TRANSPARENT, 13) {
+                if (!selected) { days = value; go(1) }
+            }
+        }, weight = 1f)
+    }
+    val lines = s?.lines?.values.orEmpty().toMutableList()
+    val active = live.reading.line
+    if (active.id >= 0 && lines.none { it.id == active.id }) lines.add(active)
+    val filterLabel = if (filter == null) "전체 SIM" else lines.find { it.id == filter }?.label ?: "기록 없는 SIM"
+    val choose = left.put(row(), top = 10)
+    choose.pad(17, 13)
+    choose.put(text(filterLabel, 15, ink, 600).single(), weight = 1f)
+    choose.icon(Glyph.DOWN, muted, 20, 6)
+    choose.tap(surface, 16) {
+        val labels = listOf("전체 SIM") + lines.mapIndexed { i, line ->
+            if (lines.count { it.label == line.label } < 2) line.label else "${line.label} · 회선 ${i + 1}"
+        }
+        AlertDialog.Builder(this).setTitle("데이터 회선")
+            .setSingleChoiceItems(labels.toTypedArray(), lines.indexOfFirst { it.id == filter } + 1) { d, index ->
+                filter = lines.getOrNull(index - 1)?.id
+                d.dismiss()
+                go(1)
+            }.show()
+    }
+    val usage = left.card()
+    usage.label("모드별 체류 시간", 18, ink, 700)
+    distribution(usage, s, false)
+    if (s != null && s.measured > 0 && days > 1) dailyChart(left, s)
+    if (s != null) {
+        bandStats(left, s)
+        val recovery = right.card(if (wide) 0 else 14)
+        recovery.label("SA 이탈과 복귀", 18, ink, 700)
+        fun pair(title: String, value: String) {
+            val r = recovery.put(row(), top = 14)
+            r.put(text(title, 14, muted), weight = 1f)
+            r.put(text(value, 15, ink, 650))
+        }
+        pair("SA에서 NSA·LTE로 이탈", "${s.losses}회")
+        pair("SA로 복귀", "${s.returns}회")
+        pair("평균 복귀 시간", s.average?.let(::formatDuration) ?: "—")
+        pair("최장 NSA·LTE 지속 시간", if (s.longestLow > 0) formatDuration(s.longestLow) else "—")
+        recovery.divider(16)
+        pair("앱 재연결 시도", "자동 ${s.auto}회  ·  수동 ${s.manual}회")
+        pair("재연결 후 90초 내 SA 확인", "${s.recovered}회")
+        if (s.failed + s.stayed + s.unverified > 0) {
+            recovery.label("실행 실패 ${s.failed}회  ·  미복귀 ${s.stayed}회  ·  확인 불가 ${s.unverified}회", 13, muted, top = 10)
+        }
+        recovery.label("이탈과 복귀는 각각 발생한 시점에 집계해요. 재연결 후 SA가 관측돼도 자연 복귀일 수 있어요.", 13, muted, top = 14)
+        if (s.recent.isNotEmpty()) history(right, s.recent, "최근 기록")
+    }
+}
+
+private fun MainActivity.dailyChart(left: LinearLayout, s: Stats) {
+    val card = left.card()
+    val fmt = SimpleDateFormat("M/d", Locale.KOREA)
+    val full = SimpleDateFormat("M월 d일 (E)", Locale.KOREA)
+    fun showDay(start: Long) {
+        val amounts = s.daily.getValue(start)
+        val total = amounts.values.sum()
+        val summary = if (total == 0L) "이날 측정한 연결 시간이 없어요." else
+            buildString {
+                append("측정 시간  ${formatDuration(total)}\n")
+                groups.filter { it != Mode.OTHER || it in amounts }.forEach {
+                    val duration = amounts.groupTime(it)
+                    append("\n${it.groupTitle()}    ${formatDuration(duration)}  ·  ${percent(duration, total)}")
+                    if (it == Mode.LTE) {
+                        append("\n   NSA 추정  ${formatDuration(amounts[Mode.NSA] ?: 0)}")
+                        append("\n   LTE 표시  ${formatDuration(amounts[Mode.LTE] ?: 0)}")
+                    }
+                }
+                s.dailyBands[start]?.let { bands ->
+                    append("\n\n밴드별 관측 시간")
+                    bands.entries.sortedByDescending { it.value }.forEach { (key, duration) ->
+                        append("\n$key    ${formatDuration(duration)}")
+                    }
+                }
+            }
+        AlertDialog.Builder(this).setTitle(full.format(Date(start)))
+            .setMessage(summary).setPositiveButton("닫기", null).show()
+    }
+    val header = card.put(row())
+    header.put(text("날짜별 연결 비율", 17, ink, 700), weight = 1f)
+    val pick = header.put(row())
+    pick.pad(4, 8)
+    pick.put(text("날짜 선택", 14, accent, 650))
+    pick.icon(Glyph.DOWN, accent, 16, 3)
+    pick.tap {
+        val recorded = s.daily.filterValues { it.isNotEmpty() }.keys.toList().asReversed()
+        AlertDialog.Builder(this).setTitle("기록이 있는 날짜")
+            .setItems(recorded.map { full.format(Date(it)) }.toTypedArray()) { _, i -> showDay(recorded[i]) }
+            .setNegativeButton("취소", null).show()
+    }
+    val chart = card.put(row(), top = 12, h = 98.dp)
+    s.daily.entries.forEachIndexed { index, (start, amounts) ->
+        val total = amounts.values.sum()
+        val column = chart.put(col(), left = if (index == 0) 0 else if (days == 7) 7 else 2,
+            weight = 1f, h = -1)
+        column.tap(faint, 6) { showDay(start) }
+        column.clipToOutline = true
+        column.contentDescription = fmt.format(Date(start)) + if (total == 0L) " 기록 없음" else
+            groups.joinToString { "${it.groupTitle()} ${percent(amounts.groupTime(it), total)}" }
+        for (mode in groups.reversed()) {
+            val amount = amounts.groupTime(mode)
+            if (amount == 0L) continue
+            column.put(View(this).apply { setBackgroundColor(markColor(mode)) },
+                weight = amount.toFloat() / total, w = -1, h = 0)
+        }
+    }
+    val dates = card.put(row(), top = 8)
+    dates.put(text(fmt.format(Date(s.daily.keys.first())), 12, muted), weight = 1f)
+    dates.put(text("오늘", 12, muted))
+    card.label("회색 막대는 측정 기록이 없는 날입니다.", 13, muted, top = 10)
+}
+
+private fun MainActivity.bandStats(left: LinearLayout, s: Stats) {
+    val card = left.card()
+    val head = card.put(row())
+    head.put(text("주파수 밴드", 18, ink, 700), weight = 1f)
+    head.put(text("변경 ${s.bandChanges}회", 14, accent, 650))
+    if (s.bandCovered > 0) {
+        card.label("확인 ${formatDuration(s.bandCovered)}  ·  미확인 ${formatDuration(s.bandEligible - s.bandCovered)}",
+            13, muted, top = 9)
+        s.bandTimes.entries.sortedByDescending { it.value }.forEach { (band, time) ->
+            val bandRow = card.put(row(), top = 14)
+            val color = markColor(if (band.startsWith("n")) Mode.SA else Mode.LTE)
+            bandRow.dot(color)
+            bandRow.put(text(band, 15, ink, 650), left = 8, weight = 1f)
+            bandRow.put(text(formatDuration(time), 14, muted))
+            val bar = card.put(row(), top = 6, h = 6.dp)
+            bar.background = shape(faint, 6)
+            bar.clipToOutline = true
+            bar.weightSum = 1f
+            bar.put(View(this).apply { setBackgroundColor(color) }, weight = time.toFloat() / s.bandCovered, h = -1)
+        }
+        card.label("B는 LTE, n은 5G예요. 동시에 보고된 밴드는 각각 집계해요. /는 한 셀에서 보고한 여러 밴드 번호입니다.", 13, muted, top = 13)
+    } else {
+        card.label(if (!prefs.bands) "밴드 변화를 기록하려면 설정에서 켜 주세요."
+            else "선택한 기간에 확인된 밴드가 없어요. 기기나 통신망이 번호를 제공하지 않을 수 있어요.", 14, muted, top = 12)
+    }
+    if (!prefs.bands || !live.bandSession) card.put(action("밴드 기록 설정", Glyph.SETTINGS) { go(2) }, top = 13)
+    if (s.bandHistory.isNotEmpty()) card.put(action("밴드 변경 이력", Glyph.CLOCK) {
+        val fmt = SimpleDateFormat("M/d HH:mm:ss", Locale.KOREA)
+        val items = s.bandHistory.map {
+            "${it.event.note}  ·  ${it.event.mode.mark}\n${fmt.format(Date(it.at))}  ·  ${it.line.label}"
+        }
+        AlertDialog.Builder(this).setTitle("최근 밴드 변경")
+            .setItems(items.toTypedArray(), null).setPositiveButton("닫기", null).show()
+    }, top = 14)
+}
+
+fun MainActivity.history(parent: LinearLayout, records: List<Record>, title: String) {
+    val card = parent.card()
+    card.label(title, 17, ink, 700)
+    val fmt = SimpleDateFormat(if (days == 1 || title == "최근 변화") "HH:mm:ss"
+        else "M/d HH:mm", Locale.KOREA)
+    records.forEachIndexed { i, item ->
+        if (i > 0) card.divider(13)
+        val r = card.put(row(), top = 14)
+        r.dot(markColor(item.event.mode), 8)
+        val block = r.put(col(), left = 10, weight = 1f)
+        block.label(item.event.description(), 14, ink, 600)
+        block.label(item.line.label, 12, muted, top = 3).single()
+        r.put(text(fmt.format(Date(item.at)), 12, muted), left = 5)
+    }
+}
