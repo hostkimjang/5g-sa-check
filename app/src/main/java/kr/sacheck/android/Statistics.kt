@@ -54,6 +54,7 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
     var recovered = 0
     var unassisted = 0
     var radioAttempts = 0
+    var flightAttempts = 0
     var afterRadio = 0
     var peerAlerts = 0
     var interrupted = 0
@@ -135,6 +136,7 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
             EventType.MANUAL, EventType.AUTO -> {
                 if (r.event.type == EventType.AUTO) auto++ else manual++
                 if (r.event.note == Step.RADIO.name || r.event.note == Step.SECOND.name) radioAttempts++
+                if (r.event.note == Step.FLIGHT.name) flightAttempts++
             }
             EventType.FAILED -> failed++
             EventType.RECOVERED -> recovered++
@@ -145,8 +147,8 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
                 afterAirplane++
                 if (r.event.duration < 0) interrupted++ // reclassified v1.1.0 result
             }
-            EventType.STILL_LOW, EventType.RADIO_STILL_LOW -> stayed++
-            EventType.UNVERIFIED, EventType.RADIO_UNVERIFIED -> unverified++
+            EventType.STILL_LOW, EventType.RADIO_STILL_LOW, EventType.FLIGHT_STILL_LOW -> stayed++
+            EventType.UNVERIFIED, EventType.RADIO_UNVERIFIED, EventType.FLIGHT_UNVERIFIED -> unverified++
             else -> Unit
         }
     }
@@ -174,6 +176,9 @@ fun Event.description(): String = when (type) {
         "$origin $method 시도"
     }
     EventType.TOGGLED -> "데이터 다시 켬 · SA 확인 시작"
+    EventType.FLIGHT_TOGGLED -> "비행기 모드 해제 · 모든 SIM 망 등록 확인"
+    EventType.FLIGHT_STILL_LOW -> "비행기 모드 해제 90초 뒤에도 ${mode.mark}"
+    EventType.FLIGHT_UNVERIFIED -> "비행기 모드 해제 뒤 SA 확인 불가"
     EventType.FAILED -> "재연결 실패 · $note"
     EventType.RECOVERED -> "${note.ifBlank { "데이터" }} 재연결 뒤 SA 관측 · ${observationDelay(duration)}"
     EventType.STILL_LOW -> "${note.ifBlank { "데이터" }} 재연결 90초 뒤에도 ${mode.mark}"

@@ -12,6 +12,9 @@ import android.telephony.CellIdentity
 import android.telephony.CellIdentityLte
 import android.telephony.CellIdentityNr
 import android.telephony.CellInfo
+import android.telephony.CellInfoLte
+import android.telephony.CellInfoNr
+import android.telephony.CellSignalStrengthNr
 import android.telephony.NetworkRegistrationInfo
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -45,6 +48,7 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
     private var reports: List<BandCell> = emptyList()
     private var nextRequest = 0L
     private var detailed = false
+    private var survey = false
     private val aliases by lazy {
         val settings = ctx.getSharedPreferences("cell_aliases", Context.MODE_PRIVATE)
         val stored = settings.getString("seed", null)
@@ -64,7 +68,22 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
                 val secondary = status == CellInfo.CONNECTION_SECONDARY_SERVING
                 if (!secondary && status != CellInfo.CONNECTION_PRIMARY_SERVING && !cell.isRegistered)
                     return@mapNotNull null
-                runCatching { cell.cellIdentity.bandCell(secondary, cell.timestampMillis, tags(secondary)) }.getOrNull()
+                val entry = runCatching {
+                    cell.cellIdentity.bandCell(secondary, cell.timestampMillis, tags(secondary))
+                }.getOrNull() ?: return@mapNotNull null
+                if (!survey || secondary || !cell.isRegistered || entry.alias == null) return@mapNotNull entry
+                val measure = runCatching {
+                    when (cell) {
+                        is CellInfoLte -> cell.cellSignalStrength.let {
+                            RadioMeasure.from(Rat.LTE, entry.at, it.rsrp, it.timingAdvance)
+                        }
+                        is CellInfoNr -> (cell.cellSignalStrength as? CellSignalStrengthNr)?.let {
+                            RadioMeasure.from(Rat.NR, entry.at, it.ssRsrp, null)
+                        }
+                        else -> null
+                    }
+                }.getOrNull()
+                entry.copy(measure = measure)
             }
             val latest = reports.maxOfOrNull { it.at } ?: 0L
             if (next.isNotEmpty() && next.maxOf { it.at } < latest) return
@@ -72,10 +91,11 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
         }
     }
 
-    fun watch(target: TelephonyManager?, includeCells: Boolean = false) {
-        if (phone === target && detailed == includeCells) return
+    fun watch(target: TelephonyManager?, includeCells: Boolean = false, measure: Boolean = false) {
+        if (phone === target && detailed == includeCells && survey == measure) return
         stop()
         detailed = includeCells
+        survey = measure
         if (target == null || !ctx.canReadBands()) return
         phone = target
         val cb = Cells()
@@ -94,7 +114,7 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
             return BandReading(active = true)
         }
         if (now >= nextRequest) {
-            nextRequest = now + MINUTE
+            nextRequest = now + if (survey) 15_000L else MINUTE
             runCatching {
                 tm.requestCellInfoUpdate(ctx.mainExecutor, object : TelephonyManager.CellInfoCallback() {
                     override fun onCellInfo(info: List<CellInfo>) { cb.onCellInfoChanged(info) }
@@ -116,6 +136,7 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
         if (cb != null) runCatching { phone?.unregisterTelephonyCallback(cb) }
         reports = emptyList()
         detailed = false
+        survey = false
         nextRequest = 0L
         phone = null
     }

@@ -29,6 +29,7 @@ class ShizukuLink(
     ctx: Context, private val target: Int, private val stillAllowed: () -> Boolean,
     private val inspectOnly: Boolean = false,
     private val plan: SimPlan? = null,
+    private val flight: Boolean = false,
     private val restoreOnly: Boolean = false,
     private val allowRadioOff: (() -> Boolean)? = null,
     private val result: (Int) -> Unit
@@ -37,15 +38,17 @@ class ShizukuLink(
     private var finished = false
     private var sent = false
     private val serviceTag = when {
+        flight -> if (inspectOnly) "flight_check" else "flight_cycle"
         restoreOnly -> "radio_restore"
         inspectOnly -> "inspect_radio"
         plan != null -> "radio_cycle"
         else -> "data_cycle"
     }
     private val args = Shizuku.UserServiceArgs(ComponentName(ctx, DataCycleService::class.java))
-        .tag(serviceTag).processNameSuffix(serviceTag).daemon(true).version(3)
+        .tag(serviceTag).processNameSuffix(serviceTag).daemon(true).version(4)
     private fun interrupted() = when {
         !sent || inspectOnly -> CycleResult.UNAVAILABLE
+        flight -> CycleResult.VERIFY_FLIGHT
         plan != null -> CycleResult.VERIFY_RADIO
         else -> CycleResult.VERIFY_DATA
     }
@@ -89,6 +92,9 @@ class ShizukuLink(
                     val port = IDataCycle.Stub.asInterface(binder)
                     when {
                         plan != null && plan.target.id != target -> CycleResult.BLOCKED
+                        flight && (plan == null || restoreOnly) -> CycleResult.FLIGHT_BLOCKED
+                        flight && plan != null -> if (inspectOnly) port.inspectAirplane(target, plan.encoded)
+                            else port.cycleAirplane(target, plan.encoded, gate)
                         restoreOnly && plan != null -> port.restoreRadio(target, plan.target.slot)
                         restoreOnly -> CycleResult.BLOCKED
                         inspectOnly && plan != null -> port.inspectRadio(target, plan.encoded)
@@ -111,7 +117,8 @@ class ShizukuLink(
         finished = true
         main.removeCallbacks(timeout)
         // A timeout must not kill a helper that may still be restoring power.
-        runCatching { Shizuku.unbindUserService(args, this, code != CycleResult.VERIFY_RADIO) }
+        runCatching { Shizuku.unbindUserService(args, this,
+            code != CycleResult.VERIFY_RADIO && code != CycleResult.VERIFY_FLIGHT) }
         result(code)
     }
 }

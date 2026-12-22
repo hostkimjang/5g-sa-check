@@ -83,6 +83,7 @@ class MonitorService : Service() {
         }
         if (!started) {
             try {
+                prefs.suspendInterruptedTrial()
                 promote(false)
                 started = true
                 prefs.monitoring = true
@@ -116,8 +117,8 @@ class MonitorService : Service() {
                 val id = intent.getIntExtra(TARGET, -1)
                 sample()
                 val manualStep = Step.entries.firstOrNull { it.name == intent.getStringExtra(STEP) }
-                if (manualStep == Step.RADIO && intent.getStringExtra(SIMS) != simPlan(id)?.key) {
-                    feedback = "SIM 구성이 바뀌어 무선 재시작을 취소했어요."
+                if (manualStep?.needsPlan == true && intent.getStringExtra(SIMS) != simPlan(id)?.key) {
+                    feedback = "SIM 구성이 바뀌어 재연결을 취소했어요."
                 } else if (id == current.line.id && intent.getStringExtra(ROUTE) == current.route.name &&
                     manualStep != null && manualStep != Step.SECOND) {
                     beginCycle(current, false, manualStep)
@@ -140,7 +141,7 @@ class MonitorService : Service() {
             runCatching { promote(false) }
         }
         val level = if (radio?.bandsEnabled == true) prefs.recording else Recording.OFF
-        locations.update(level == Recording.PLACES)
+        locations.update(level >= Recording.PLACES)
         val fresh = try {
             radio?.sample(current.line) ?: Reading()
         } catch (_: RuntimeException) {
@@ -234,6 +235,7 @@ class MonitorService : Service() {
         if (notice.isNotEmpty() && (now >= noticeUntil || !alerts.canWarn())) clearNotice()
         val status = when {
             cycling -> "${activeStep?.label} 중"
+            prefs.flightPending -> "비행기 모드 해제·모든 SIM 수신 확인 필요"
             prefs.radioPending -> "회선 복구 확인 필요 · 앱 열기"
             prefs.pendingRestore >= 0 -> "데이터 설정을 확인하세요"
             countingFor != null -> "${countingStep?.label} 예정 · 눌러서 취소"
@@ -243,11 +245,16 @@ class MonitorService : Service() {
             else -> "실시간 감지 중"
         }
         val warning = countingFor != null || notice.isNotEmpty()
-        val key = "$current$status$warning${locations.active}"
+        val recording = when {
+            !locations.active || warning -> ""
+            prefs.recording == Recording.SURVEY -> " · 위치·신호 측정 중"
+            else -> " · 위치 기록 중"
+        }
+        val key = "$current$status$warning$recording"
         if (alertOnce || key != previousNotice || (now >= nextRefresh && alerts.needsRefresh())) {
-            val message = if (locations.active && !warning) "$status · 위치 기록 중" else status
+            val message = status + recording
             alerts.show(alerts.ongoing(current, message, countingFor?.let { deadline }, warning, alertOnce,
-                offerFlightSettings && notice.isNotBlank(), countingStep?.radio == true))
+                offerFlightSettings && notice.isNotBlank(), countingStep?.radio == true, countingStep == Step.FLIGHT))
             alertOnce = false
             previousNotice = key
         }
@@ -295,8 +302,11 @@ class MonitorService : Service() {
         if (shizukuState() != LinkState.READY) return "Shizuku 연결과 권한을 확인하세요."
         if (step == Step.SECOND) return if (automatic && afterData?.let { canFollowUp(r, it) } == true)
             null else "2단계 조건이 바뀌어 중단했어요."
-        if (automatic && prefs.method(r.line.id) != ReconnectMode.DATA && !prefs.radioAllowed(simPlan(r.line.id)))
-            return "현재 SIM 구성에서 무선 재시작 시험과 자동 허용을 확인하세요."
+        val method = prefs.method(r.line.id)
+        if (step == Step.FLIGHT && method != ReconnectMode.FLIGHT) return "비행기 모드 선택을 확인하세요."
+        if (automatic && method.first != step) return "재연결 방식이 변경됐어요."
+        if (automatic && method.trial != null && !prefs.trialAllowed(simPlan(r.line.id), method))
+            return "현재 SIM 구성에서 수동 시험과 자동 허용을 확인하세요."
         return prefs.limit().blocked(System.currentTimeMillis(), automatic)
     }
 
@@ -305,7 +315,8 @@ class MonitorService : Service() {
         val target = attempt.line
         val method = prefs.method(target.id)
         val twoSteps = automatic && method == ReconnectMode.STAGED && step == Step.DATA
-        val plan = if (step.radio || twoSteps) simPlan(target.id) else null
+        val flight = step == Step.FLIGHT
+        val plan = if (step.needsPlan || twoSteps) simPlan(target.id) else null
         val next = if (step == Step.SECOND) afterData else null
         cancelCountdown()
         canAttempt(attempt, automatic, step)?.let {
@@ -313,7 +324,7 @@ class MonitorService : Service() {
             feedback = it
             return
         }
-        if ((step.radio || twoSteps) && plan == null) {
+        if ((step.needsPlan || twoSteps) && plan == null) {
             cancelFollowUp()
             feedback = "SIM 구성을 확인할 수 없어 취소했어요."
             return
@@ -339,8 +350,9 @@ class MonitorService : Service() {
             if (!fresh.mode.fallback || fresh.line.id != target.id || fresh.route != attempt.route ||
                 (if (automatic) fresh.block else fresh.manualBlock) != null) return null
             if (plan != null && plan != simPlan(target.id)) return null
+            if (flight && prefs.method(target.id) != ReconnectMode.FLIGHT) return null
             if (automatic && (!alerts.canWarn() || prefs.autoId != target.id || method != prefs.method(target.id) ||
-                    (plan != null && !prefs.radioAllowed(plan)))) return null
+                    (plan != null && !prefs.trialAllowed(plan, method)))) return null
             return fresh
         }
 
@@ -357,7 +369,7 @@ class MonitorService : Service() {
                 false
             } else {
                 val slot = if (step.radio) requireNotNull(plan).target.slot else -1
-                val reserved = prefs.reserve(target.id, automatic, slot)
+                val reserved = prefs.reserve(target.id, automatic, slot, flight)
                 if (reserved) {
                     reservedAt = prefs.limit().lastTry
                     startedAt = SystemClock.elapsedRealtime()
@@ -367,37 +379,47 @@ class MonitorService : Service() {
                 }
                 reserved
             }
-        }, plan = plan?.takeIf { step.radio }, allowRadioOff = {
+        }, plan = plan?.takeIf { step.needsPlan }, flight = flight, allowRadioOff = {
             reservedAt > 0 && prefs.pendingRestore == target.id &&
-                prefs.pendingSlot == plan?.target?.slot && stillSafe() != null
-        }) { code ->
+                (if (flight) prefs.flightPending else prefs.radioPending && prefs.pendingSlot == plan?.target?.slot) &&
+                stillSafe() != null
+        }) { response ->
             cycling = false
             activeStep = null
+            val code = when {
+                !flight || response != CycleResult.OK -> response
+                airplane() || tracker.flightCount - flightCount > 1 -> CycleResult.VERIFY_FLIGHT
+                simPlan(target.id) != plan -> CycleResult.VERIFY_LINES
+                else -> response
+            }
             val success = code == CycleResult.OK
-            val interrupted = success && (tracker.flightCount != flightCount || airplane())
-            val uncertain = code == CycleResult.VERIFY_DATA || code == CycleResult.VERIFY_RADIO
+            val interrupted = !flight && success && (tracker.flightCount != flightCount || airplane())
+            val uncertain = code == CycleResult.VERIFY_DATA || code == CycleResult.VERIFY_RADIO ||
+                code == CycleResult.VERIFY_FLIGHT || code == CycleResult.VERIFY_LINES
             val reserved = reservedAt > 0
             if (automatic && !reserved && !success && tracker.line == target.id && current.mode.fallback) {
                 // An unavailable helper must not start another countdown every 15 seconds.
                 tracker.skip()
                 prefs.hold(target.id)
             }
-            if (uncertain || (step.radio && reserved && !success && prefs.autoId == target.id))
+            if (uncertain || (step.needsPlan && reserved && !success && prefs.autoId == target.id))
                 prefs.setAuto(Line.NONE)
-            if (reserved && step.radio) {
-                if (!success || interrupted || simPlan(target.id) != plan) prefs.markTest(null)
-                else if (!automatic) prefs.markTest(plan)
+            if (reserved && step.needsPlan) {
+                if (!success || interrupted || simPlan(target.id) != plan) prefs.markTest(null, flight)
+                else if (!automatic) prefs.markTest(plan, flight)
             }
             if (reserved && !uncertain) prefs.confirmed()
 
             val origin = if (automatic) "자동" else "수동"
             feedback = when {
                 !success -> CycleResult.message(code)
+                flight -> "$origin 비행기 모드 해제와 모든 SIM의 망 등록을 확인했어요."
                 step.radio -> "$origin 무선 재시작 뒤 망 재등록을 확인했어요. 90초 동안 SA를 확인해요."
                 else -> "$origin 재연결로 데이터를 다시 켰어요. 90초간 SA를 확인합니다."
             }
             val type = when {
                 interrupted -> if (step.radio) EventType.RADIO_INTERRUPTED else EventType.INTERRUPTED
+                success && flight -> EventType.FLIGHT_TOGGLED
                 success -> if (step.radio) EventType.RADIO_TOGGLED else EventType.TOGGLED
                 code == CycleResult.PEER_CHANGED -> EventType.RADIO_PEER_LOSS
                 else -> EventType.FAILED
@@ -408,7 +430,10 @@ class MonitorService : Service() {
             if (reserved) journal.track(if (exiting) null else current, listOf(event), target)
             if (!exiting && tracker.line == target.id && reserved) {
                 tracker.skip()
-                if (success && !interrupted) {
+                if (success && flight) {
+                    tracker.watchFlightResult()
+                    observingStep = Step.FLIGHT
+                } else if (success && !interrupted) {
                     tracker.awaitResult(now, automatic, step.radio)
                     observingStep = step
                     if (twoSteps && plan != null && revision == configRevision && tracker.saCount == saCount &&
@@ -417,7 +442,7 @@ class MonitorService : Service() {
                     }
                 }
             }
-            if (exiting && uncertain) alerts.restoreWarning(feedback, step.radio)
+            if (exiting && uncertain) alerts.restoreWarning(feedback, step.radio, flight)
             else if (!exiting && !success) notifyOnce(feedback)
             if (!exiting) tick()
         }.start()
@@ -493,7 +518,8 @@ class MonitorService : Service() {
         const val SIMS = "sims"
         const val VISIBLE_START = "from_visible_activity"
         private val outcomes = setOf(EventType.RECOVERED, EventType.STILL_LOW, EventType.UNVERIFIED,
-            EventType.AIRPLANE_SA, EventType.RADIO_SA, EventType.RADIO_STILL_LOW, EventType.RADIO_UNVERIFIED)
+            EventType.AIRPLANE_SA, EventType.FLIGHT_STILL_LOW, EventType.FLIGHT_UNVERIFIED,
+            EventType.RADIO_SA, EventType.RADIO_STILL_LOW, EventType.RADIO_UNVERIFIED)
         var live: Live = Live()
             private set
     }

@@ -20,6 +20,11 @@ object CycleResult {
     const val RADIO_REJECTED = 8
     const val PEER_CHANGED = 9
     const val RADIO_UNSUPPORTED = 10
+    const val FLIGHT_BLOCKED = 11
+    const val FLIGHT_REJECTED = 12
+    const val VERIFY_FLIGHT = 13
+    const val VERIFY_LINES = 14
+    const val FLIGHT_UNSUPPORTED = 15
 
     fun message(code: Int): String = when (code) {
         OK -> "데이터를 다시 켰어요. 90초간 SA 확인 중입니다."
@@ -32,6 +37,11 @@ object CycleResult {
         RADIO_REJECTED -> "망 등록 해제를 확인하지 못했어요. 회선은 다시 연결돼 있습니다."
         PEER_CHANGED -> "보조 SIM의 등록 유지나 회선 구성을 확인하지 못했어요. 두 SIM을 확인하세요."
         RADIO_UNSUPPORTED -> "이 기기에서는 회선별 무선 제어를 확인할 수 없어요. 데이터 재연결을 이용하세요."
+        FLIGHT_BLOCKED -> "비행기 모드를 바꾸지 않았어요. 모든 SIM의 등록·통화 상태와 기본 데이터 회선을 확인하세요."
+        FLIGHT_REJECTED -> "비행기 모드가 켜진 것을 확인하지 못했어요. 현재는 꺼져 있어요."
+        VERIFY_FLIGHT -> "비행기 모드 해제를 확인할 수 없어요. 빠른 설정에서 끄고 모든 SIM을 확인하세요."
+        VERIFY_LINES -> "비행기 모드는 꺼졌지만 모든 SIM의 망 등록을 확인하지 못했어요. 각 회선의 수신을 확인하세요."
+        FLIGHT_UNSUPPORTED -> "이 기기에서 비행기 모드 제어를 확인할 수 없어요. 데이터 재연결을 이용하세요."
         else -> "Shizuku 실행 상태와 권한을 확인하세요."
     }
 }

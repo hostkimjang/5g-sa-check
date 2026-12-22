@@ -1,14 +1,24 @@
 package kr.sacheck.android
 
 enum class ReconnectMode(val label: String) {
-    DATA("데이터 재연결"), RADIO("무선 재시작"), STAGED("단계별 재연결");
+    DATA("데이터 재연결"), RADIO("무선 재시작"), STAGED("단계별 재연결"), FLIGHT("비행기 모드");
 
-    val first get() = if (this == RADIO) Step.RADIO else Step.DATA
+    val first get() = when (this) {
+        RADIO -> Step.RADIO
+        FLIGHT -> Step.FLIGHT
+        DATA, STAGED -> Step.DATA
+    }
+    val trial get() = when (this) {
+        DATA -> null
+        FLIGHT -> Step.FLIGHT
+        RADIO, STAGED -> Step.RADIO
+    }
 }
 
 enum class Step(val label: String) {
-    DATA("데이터 재연결"), RADIO("무선 재시작"), SECOND("2단계 무선 재시작");
-    val radio get() = this != DATA
+    DATA("데이터 재연결"), RADIO("무선 재시작"), SECOND("2단계 무선 재시작"), FLIGHT("비행기 모드");
+    val radio get() = this == RADIO || this == SECOND
+    val needsPlan get() = radio || this == FLIGHT
 }
 
 data class SimSlot(val id: Int, val slot: Int) {

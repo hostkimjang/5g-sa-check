@@ -2,11 +2,8 @@ package kr.sacheck.android
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
-import android.telephony.AccessNetworkConstants
-import android.telephony.NetworkRegistrationInfo
 import android.telephony.ServiceState
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
@@ -52,18 +49,6 @@ internal class SubscriptionRadio(
         } finally {
             query.destroy()
         }
-    }
-
-    private fun TelephonyManager.state(): ServiceState = requireNotNull(
-        if (Build.VERSION.SDK_INT >= 33) getServiceState(TelephonyManager.INCLUDE_LOCATION_DATA_NONE)
-        else serviceState
-    )
-
-    @Suppress("DEPRECATION")
-    private fun ServiceState.registered(packet: Boolean) = networkRegistrationInfoList.any {
-        it.transportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN &&
-            (!packet || it.domain and NetworkRegistrationInfo.DOMAIN_PS != 0) &&
-            (if (Build.VERSION.SDK_INT >= 34) it.isNetworkRegistered else it.isRegistered)
     }
 
     private fun idle(tm: TelephonyManager) = tm.callStateForSubscription == TelephonyManager.CALL_STATE_IDLE

@@ -215,7 +215,7 @@ fun MainActivity.timelinePanel(parent: LinearLayout, stats: Stats, trace: Timeli
                 openMap(trace, trace.markAt(focus)?.takeIf { it.placed }?.at ?: 0L)
             }, left = 8, weight = 1f)
             if (segments.isNotEmpty()) card.put(point, top = 10)
-        } else if (prefs.recording == Recording.PLACES) {
+        } else if (prefs.recording >= Recording.PLACES) {
             card.label("이날 정확한 위치가 확인된 지점이 없어요.", 13, muted, top = 9)
         } else actions.put(action("위치 기록", Glyph.PIN) { toggleRecording(Recording.PLACES) }, left = 8, weight = 1f)
     } else if (prefs.recording < Recording.PLACES) {

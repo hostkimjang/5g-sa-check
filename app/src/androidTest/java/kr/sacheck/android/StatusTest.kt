@@ -30,6 +30,11 @@ class StatusTest {
             assertEquals(Recording.BANDS, opts.recording)
             opts.recording = Recording.PLACES
             assertEquals(Recording.PLACES, Options(isolated).recording)
+            assertFalse(ctx.getSharedPreferences(name, 0).getBoolean("survey", false))
+            opts.recording = Recording.SURVEY
+            assertEquals(Recording.SURVEY, Options(isolated).recording)
+            opts.recording = Recording.PLACES
+            assertEquals(Recording.PLACES, Options(isolated).recording)
             opts.recording = Recording.CELLS
             assertEquals(Recording.CELLS, Options(isolated).recording)
             opts.recording = Recording.OFF
@@ -37,6 +42,30 @@ class StatusTest {
             opts.recording = Recording.BANDS
             assertEquals(Recording.BANDS, Options(isolated).recording)
         } finally { ctx.deleteSharedPreferences(name) }
+    }
+
+    @Test fun surveyMigrationPreservesOldPinsAndRestrictsQueriesToTheSameCellRadioChannelSimAndDate() {
+        SQLiteDatabase.create(null as SQLiteDatabase.CursorFactory?).use { db ->
+            ObservationStore.create(db)
+            val p = Position(37.57, 126.98, 7, 0)
+            val v = Observation(Line(1, "Test"), 101L, Signal(Mode.LTE, "B3", "sample", 1575), null, p)
+            ObservationStore.insert(db, v)
+            Journal.get(ctx).onUpgrade(db, 3, 4)
+            assertEquals(v, ObservationStore.page(db, 1, 200, 1, 0, 101).points.single())
+            val key = requireNotNull(SurveyKey.from(v.line, v.signal))
+            val sample = SurveySample(p, 101, -102, 3)
+            assertTrue(SurveyStore.read(db, key, 1, 200).isEmpty())
+            for (other in listOf(key, key.copy(cell = "other"), key.copy(rat = Rat.NR),
+                key.copy(sub = 3), key.copy(channel = 1576))) SurveyStore.insert(db, other, sample)
+            SurveyStore.insert(db, key, sample.copy(wall = 201, ta = null))
+            assertEquals(listOf(sample), SurveyStore.read(db, key, 1, 200))
+            assertNull(SurveyStore.read(db, key, 201, 201).single().ta)
+            repeat(650) { SurveyStore.insert(db, key, sample.copy(wall = 500L + it, dbm = null)) }
+            val many = SurveyStore.read(db, key, 1, 2000)
+            assertEquals(SurveyStore.MAX_READ, many.size)
+            assertEquals(1149L, many.first().wall)
+            assertNull(many.first().dbm)
+        }
     }
 
     @Test fun earlierHistorySurvivesDatabaseUpgradeAndSelectiveLocationErasure() {
@@ -171,6 +200,63 @@ class StatusTest {
         } finally {
             ctx.deleteSharedPreferences(file)
         }
+    }
+
+    @Test fun flightRequiresItsOwnTrialAndConsentForTheSameSlots() {
+        val file = "flight_test_${System.nanoTime()}"
+        val isolated = object : ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = ctx.getSharedPreferences(file, mode)
+        }
+        val line = Line(7, "SIM 2")
+        val plan = requireNotNull(SimPlan.create(7, listOf(SimSlot(7, 1), SimSlot(8, 0))))
+        val changed = SimPlan.create(7, listOf(SimSlot(7, 1)))
+        try {
+            val prefs = Options(isolated)
+            prefs.setMethod(7, ReconnectMode.STAGED)
+            prefs.markTest(plan)
+            assertTrue(prefs.setAuto(line, plan))
+            prefs.setMethod(7, ReconnectMode.FLIGHT)
+            assertEquals(-1, prefs.autoId)
+            assertFalse(prefs.setAuto(line, plan))
+            assertFalse(prefs.tested(plan, true))
+            assertTrue(prefs.tested(plan))
+            prefs.markTest(plan, true)
+            assertFalse(prefs.setAuto(line, changed))
+            assertTrue(prefs.setAuto(line, plan))
+            assertTrue(Options(isolated).trialAllowed(plan, ReconnectMode.FLIGHT))
+            assertFalse(prefs.radioAllowed(plan))
+            assertFalse(prefs.trialAllowed(changed, ReconnectMode.FLIGHT))
+            assertTrue(prefs.reserve(7, automatic = true, flight = true))
+            val restarted = Options(isolated)
+            assertTrue(restarted.trialAllowed(plan, ReconnectMode.FLIGHT))
+            restarted.suspendInterruptedTrial()
+            assertEquals(-1, restarted.autoId)
+            assertFalse(restarted.tested(plan, true))
+            assertTrue(restarted.flightPending)
+            assertFalse(restarted.radioPending)
+            assertFalse(restarted.setAuto(line, plan))
+            assertFalse(restarted.reserve(7, automatic = false))
+            restarted.finishRepair()
+            assertEquals(-1, restarted.autoId)
+            assertFalse(restarted.flightPending)
+            assertTrue(restarted.tested(plan))
+            assertFalse(restarted.tested(plan, true))
+            assertTrue(restarted.setAuto(line, dataOnly = true))
+            assertEquals(ReconnectMode.DATA, restarted.method(7))
+            assertEquals(7, restarted.autoId)
+            assertFalse(restarted.trialAllowed(plan, ReconnectMode.FLIGHT))
+            assertEquals(1, restarted.limit().attemptsToday)
+        } finally { ctx.deleteSharedPreferences(file) }
+    }
+
+    @Test fun flightWarningCancelsAndNamesAllSims() {
+        val note = Alerts(ctx).ongoing(Reading(mode = Mode.LTE), "비행기 모드 예정 · 눌러서 취소",
+            SystemClock.elapsedRealtime() + COUNTDOWN, alert = true, sound = true, flightCycle = true)
+        val body = note.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+        assertTrue(body.contains("모든 SIM"))
+        assertTrue(body.contains("비행기 모드"))
+        assertTrue(note.contentIntent.isService)
+        assertEquals(note.actions.first().actionIntent, note.contentIntent)
     }
 
     @Test fun secondStageNotificationNamesRiskAndCancelsDirectly() {

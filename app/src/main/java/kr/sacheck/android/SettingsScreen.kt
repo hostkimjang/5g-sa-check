@@ -6,6 +6,29 @@ import android.provider.Settings
 import android.telephony.SubscriptionManager
 import android.widget.LinearLayout
 
+fun MainActivity.requestAuto(expectedId: Int, dataOnly: Boolean = false) {
+    val r = live.reading
+    when {
+        prefs.autoId >= 0 -> toast("허용 회선을 다시 확인하세요.")
+        live.cycling || repairing -> toast("재연결이 끝난 뒤 확인하세요.")
+        !live.running || r.line.id < 0 -> toast("실시간 감지를 켜고 데이터 SIM을 확인하세요.")
+        r.line.id != expectedId -> toast("데이터 SIM이 바뀌었어요. 다시 확인하세요.")
+        prefs.pendingRestore >= 0 -> verifyRestore()
+        shizukuState() != LinkState.READY -> dialog("Shizuku 연결이 필요해요",
+            "Shizuku를 실행하고 이 앱에 권한을 허용하세요. 재부팅 뒤에는 Shizuku를 다시 시작해야 할 수 있어요.",
+            "Shizuku 연결") { linkShizuku() }
+        !alerts.canWarn() -> dialog("재연결 예고 알림이 필요해요", "‘SA 복귀 및 재연결 안내’ 알림을 켜 주세요.", "알림 설정") {
+            open(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, Alerts.ALERT))
+        }
+        SubscriptionManager.getDefaultDataSubscriptionId() != r.line.id ||
+            SubscriptionManager.getActiveDataSubscriptionId() != r.line.id ->
+            toast("기본 SIM과 실제 데이터 SIM이 같을 때만 설정할 수 있어요.")
+        else -> autoConsent(r, dataOnly)
+    }
+}
+
 fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     val link = shizukuState()
     val r = live.reading
@@ -39,7 +62,8 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     val automatic = right.card(if (wide) 0 else 14)
     val mode = prefs.method(r.line.id)
     val plan = if (r.line.id >= 0) simPlan(r.line.id) else null
-    val tested = prefs.tested(plan)
+    val flight = mode == ReconnectMode.FLIGHT
+    val tested = prefs.tested(plan, flight)
     automatic.label("재연결", 18, ink, 700)
     automatic.setting("Shizuku", "재연결할 때만 필요한 선택 기능입니다.", value = link.label) {
         linkShizuku()
@@ -50,19 +74,30 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     automatic.setting("재연결 방식", if (r.line.id >= 0) r.line.label else "감지를 켜고 회선을 선택해요.",
         value = mode.label) { chooseMethod() }
     if (prefs.pendingRestore >= 0 && !live.cycling) {
-        automatic.setting(if (prefs.radioPending) "회선 복구 확인 필요" else "데이터 켜짐 확인 필요",
+        automatic.setting(when {
+            prefs.flightPending -> "비행기 모드 해제·수신 확인 필요"
+            prefs.radioPending -> "회선 복구 확인 필요"
+            else -> "데이터 켜짐 확인 필요"
+        },
             if (repairing) "무선 전원과 재등록을 확인하고 있어요." else "확인할 때까지 재연결을 보류합니다.",
             tint = danger) { verifyRestore() }
     }
-    automatic.setting("무선 재시작 시험",
+    val trial = mode.trial ?: Step.RADIO
+    automatic.setting("${trial.label} 시험",
         when {
             live.cycling -> "재연결이 끝난 뒤 확인해 주세요."
-            tested -> "망 재등록을 확인했어요. 자동 허용 전 전화 수신도 확인하세요."
+            tested -> "망 재등록을 확인했어요. 자동 허용 전 각 SIM의 전화 수신도 확인하세요."
+            flight -> "LTE·NSA에서 약 3초간 켰다 꺼요. 모든 SIM의 전화·문자·데이터가 끊겨요."
             else -> "LTE·NSA에서 이 SIM의 전화·문자·데이터가 잠시 끊겨요."
-        }, value = if (tested) "확인됨" else "수동") { reconnect(Step.RADIO) }
+        }, value = when {
+            tested -> "확인됨"
+            mode.trial != null -> "시험 필요"
+            else -> "수동"
+        }) { reconnect(trial) }
     if (mode != ReconnectMode.DATA || tested) {
         automatic.label(when {
-            plan == null -> "SIM 구성을 확인할 수 없어 무선 재시작을 보류해요."
+            plan == null -> "SIM 구성을 확인할 수 없어 ${trial.label} 시험을 보류해요."
+            flight -> "모든 SIM에 적용 · 활성 ${plan.slots.size}개 회선의 망 등록을 확인해요. 해제가 안 되면 빠른 설정에서 직접 꺼 주세요."
             plan.peers.isEmpty() -> "활성 SIM 한 개를 확인했어요. SIM 구성이 바뀌면 다시 시험하세요."
             else -> "보조 SIM 보호 켜짐 · 다른 SIM의 등록 상태를 함께 확인해요. 수신 유지는 보장되지 않아요."
         }, 13, muted, top = 6)
@@ -81,30 +116,18 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     automatic.divider(0)
     val enabled = prefs.autoId >= 0
     automatic.setting("자동 재연결", when {
-        enabled && r.line.id == prefs.autoId && mode != ReconnectMode.DATA && !prefs.radioAllowed(plan) ->
-            "SIM 구성이 달라 보류 중이에요. 껐다가 시험 후 다시 허용하세요."
+        enabled && r.line.id == prefs.autoId && mode.trial != null && !prefs.trialAllowed(plan, mode) ->
+            "구성이 달라 보류 중이에요. 껐다가 ${trial.label} 시험 후 다시 허용하세요."
+        enabled && r.line.id == prefs.autoId && flight -> "${prefs.autoLabel} 기준 · 모든 SIM이 끊겨요."
         enabled -> "허용 회선  ${prefs.autoLabel}"
+        mode.trial != null && !tested -> "${trial.label} 시험이 필요해요. 데이터만 자동 허용할 수도 있어요."
+        flight -> "SA 이탈 후 휴대폰 전체의 비행기 모드를 켰다 꺼요."
         mode == ReconnectMode.STAGED -> "데이터 재연결 90초 뒤에도 LTE·NSA면 무선 재시작을 예고해요."
         mode == ReconnectMode.RADIO -> "SA에서 이탈한 뒤 무선 전원을 재시작해요."
         else -> "SA에서 이탈한 뒤 데이터를 한 번 껐다 켜요."
     }, enabled) {
-        when {
-            enabled -> { prefs.setAuto(Line.NONE); changed() }
-            live.cycling || repairing -> toast("재연결이 끝난 뒤 확인하세요.")
-            !live.running || r.line.id < 0 -> toast("실시간 감지를 켜고 데이터 SIM을 확인하세요.")
-            prefs.pendingRestore >= 0 -> verifyRestore()
-            link != LinkState.READY -> dialog("Shizuku 연결이 필요해요",
-                "Shizuku를 실행하고 이 앱에 권한을 허용하세요. 재부팅 뒤에는 Shizuku를 다시 시작해야 할 수 있어요.",
-                "Shizuku 연결") { linkShizuku() }
-            !alerts.canWarn() -> dialog("재연결 예고 알림이 필요해요", "‘SA 복귀 및 재연결 안내’ 알림을 켜 주세요.", "알림 설정") {
-                open(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                    .putExtra(Settings.EXTRA_CHANNEL_ID, Alerts.ALERT))
-            }
-            SubscriptionManager.getDefaultDataSubscriptionId() != r.line.id ->
-                toast("기본 SIM과 실제 데이터 SIM이 같을 때만 설정할 수 있어요.")
-            else -> autoConsent(r)
-        }
+        if (enabled) { prefs.setAuto(Line.NONE); changed() }
+        else requestAuto(r.line.id)
     }
     val budget = prefs.limit()
     automatic.setting("자동 재연결 간격", "수동 시도를 포함한 마지막 재연결부터 계산해요.",
@@ -133,8 +156,10 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     bands.setting("접속 셀·채널 기록", "주 접속 셀의 코드와 채널 번호를 기록해요. 끄면 위치 기록도 멈춰요.",
         level >= Recording.CELLS) { toggleRecording(Recording.CELLS) }
     bands.setting("지도용 위치 기록", "첫 관측과 신호 변화 때 휴대폰 위치를 저장해요. 밴드와 셀 기록도 켜져요.",
-        level == Recording.PLACES) { toggleRecording(Recording.PLACES) }
-    if (level == Recording.PLACES && live.bandSession) {
+        level >= Recording.PLACES) { toggleRecording(Recording.PLACES) }
+    bands.setting("이동 중 신호 측정", "같은 셀에서 이동한 지점도 기록해요. 지도에서 신호 분포와 LTE 기지국 후보를 확인할 수 있어요.",
+        level == Recording.SURVEY) { toggleRecording(Recording.SURVEY) }
+    if (level >= Recording.PLACES && live.bandSession) {
         bands.label(locationStatus(live), 13, accent, 600, 5)
     }
     if (prefs.bands && !live.bandSession) {
@@ -155,7 +180,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     info.label("측정과 개인정보", 17, ink, 700)
     info.label("안드로이드의 데이터 망 유형으로 SA를 판정해요. 5G 아이콘만으로는 보조 셀 연결, 슬라이싱이나 부스터 적용 여부를 확인할 수 없어요.", 14, muted, top = 11)
     info.label("최근 30일을 기기에 보관해요. 지도용 위치 기록을 켠 경우에만 좌표를 저장합니다. 도로 지도를 열면 OpenStreetMap에 IP 주소와 지도 영역이 전달돼요.", 14, muted, top = 10)
-    info.setting("셀·위치 기록 삭제", "밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
+    info.setting("셀·위치 기록 삭제", "이동 중 신호 기록도 지워요. 밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
     info.setting("통계 및 기록 삭제", tint = danger) {
         eraseRecords(false)
     }

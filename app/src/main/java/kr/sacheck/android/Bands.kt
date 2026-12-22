@@ -1,9 +1,9 @@
 package kr.sacheck.android
 
-/** Only the optional local cell alias and primary RF channel may leave BandMonitor. */
+/** Raw cellular identifiers never leave BandMonitor. */
 data class BandCell(
     val rat: Rat, val numbers: List<Int>, val secondary: Boolean, val at: Long,
-    val alias: String? = null, val channel: Int? = null
+    val alias: String? = null, val channel: Int? = null, val measure: RadioMeasure? = null
 ) {
     val label: String? get() {
         val prefix = when (rat) { Rat.LTE -> "B"; Rat.NR -> "n"; else -> return null }
@@ -14,7 +14,7 @@ data class BandCell(
 
 data class BandReading(
     val active: Boolean = false, val key: String? = null,
-    val alias: String? = null, val channel: Int? = null
+    val alias: String? = null, val channel: Int? = null, val measure: RadioMeasure? = null
 ) {
     val label get() = key?.replace("+", " + ")
     val nrSecondary get() = key?.startsWith("B") == true && key.contains("+n")
@@ -47,7 +47,13 @@ fun servingBands(mode: Mode, cells: List<BandCell>, registration: BandCell?, now
     } else emptyList()
     val key = label?.let { (listOf(it) + secondary).joinToString("+") }
     val fallback = reports.singleOrNull()?.takeIf { candidates.size == 1 }
-    return BandReading(true, key, anchor?.alias ?: fallback?.alias, anchor?.channel ?: fallback?.channel)
+    val alias = anchor?.alias ?: fallback?.alias
+    val channel = anchor?.channel ?: fallback?.channel
+    val measure = fallback?.measure?.takeIf {
+        alias != null && fallback.alias == alias && channel != null && fallback.channel == channel &&
+            now - it.at in 0..MEASURE_AGE && it.at == fallback.at
+    }
+    return BandReading(true, key, alias, channel, measure)
 }
 
 /** A missing callback during a brief handover does not add fictitious time to either band. */

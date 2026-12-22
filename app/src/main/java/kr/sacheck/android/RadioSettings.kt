@@ -23,9 +23,13 @@ fun MainActivity.chooseMethod() {
                 ReconnectMode.DATA -> "이 SIM의 모바일 데이터만 잠시 껐다 켜요."
                 ReconnectMode.RADIO -> "이 SIM의 무선 전원을 껐다 켜서 망에 다시 등록해요."
                 ReconnectMode.STAGED -> "먼저 데이터를 다시 연결해요. 90초 뒤에도 NSA·LTE라면 자동 모드는 15초 예고 후 무선 전원을 재시작하고, 수동 모드는 2단계 버튼을 보여 줘요."
+                ReconnectMode.FLIGHT -> "휴대폰 전체의 비행기 모드를 약 3초간 켰다가 꺼요. 이 회선에서만 실행 조건을 판단하지만 모든 SIM의 연결이 끊깁니다."
             }
-            val risk = if (choice != ReconnectMode.DATA)
-                "\n\n전화·문자·데이터가 잠시 끊기고 보조 SIM도 영향을 받을 수 있어요. 자동 사용 전 이 SIM 구성에서 수동 시험이 필요해요." else ""
+            val risk = when (choice) {
+                ReconnectMode.FLIGHT -> "\n\n두 SIM의 전화·문자·데이터와 핫스팟이 끊길 수 있어요. 자동 사용 전 비행기 모드 시험과 별도 허용이 필요해요. 이 설정만으로는 실행되지 않아요."
+                ReconnectMode.DATA -> ""
+                else -> "\n\n전화·문자·데이터가 잠시 끊기고 보조 SIM도 영향을 받을 수 있어요. 자동 사용 전 이 SIM 구성에서 수동 시험이 필요해요."
+            }
             val consent = if (prefs.autoId == line.id) "\n\n방식을 변경하면 이 회선의 자동 재연결이 꺼져요. 새 방식으로 다시 허용하세요." else ""
             dialog(choice.label, description + risk + consent, "적용") {
                 if (!live.cycling && live.reading.line.id == line.id) {
@@ -59,39 +63,103 @@ fun MainActivity.confirmRadio(reading: Reading, vpn: String) {
     }
 }
 
-fun MainActivity.autoConsent(r: Reading) {
+fun MainActivity.confirmFlight(reading: Reading, vpn: String) {
+    val id = reading.line.id
+    val plan = simPlan(id)
+    if (plan == null || prefs.method(id) != ReconnectMode.FLIGHT) {
+        toast("비행기 모드 선택과 SIM 구성을 다시 확인하세요.")
+        return
+    }
+    val slots = plan.slots.sortedBy { it.slot }.joinToString(" · ") { "SIM ${it.slot + 1}" }
+    dialog("비행기 모드 시험", "휴대폰 전체에 적용됩니다. $slots 모두에서 전화·문자·데이터가 잠시 끊깁니다. 중요한 연락을 기다리는 중에는 취소하세요.\n\n" +
+        "${vpn}약 3초 뒤 비행기 모드를 끄고 모든 회선의 망 등록을 확인해요. 자동 재연결은 따로 허용해야 해요. SA 복귀는 보장되지 않아요.\n\n" +
+        "해제가 안 되면 빠른 설정에서 비행기 모드를 직접 끄세요.", "한 번 켰다 끄기") {
+        if (!live.running || live.countdownEnd != null || live.cycling || live.observing ||
+            live.reading.line.id != id || simPlan(id) != plan || prefs.method(id) != ReconnectMode.FLIGHT ||
+            prefs.pendingRestore >= 0 || airplane()) {
+            toast("회선이나 재연결 상태가 바뀌어 취소했어요.")
+        } else {
+            command(MonitorService.MANUAL, id, reading.route, Step.FLIGHT, plan.key)
+            go(0)
+        }
+    }
+}
+
+fun MainActivity.autoConsent(r: Reading, dataOnly: Boolean = false) {
     val line = r.line
-    val mode = prefs.method(line.id)
+    val selected = prefs.method(line.id)
+    val mode = if (dataOnly) ReconnectMode.DATA else selected
     val budget = prefs.limit()
     val plan = if (mode == ReconnectMode.DATA) null else simPlan(line.id)
-    if (mode != ReconnectMode.DATA && !prefs.tested(plan)) {
-        dialog("무선 재시작 시험이 필요해요", "이 SIM 구성에서 직접 한 번 시험하고 망 등록과 보조 SIM 수신 상태를 확인한 뒤 자동 재연결을 켜 주세요. LTE·NSA일 때 시험할 수 있어요.",
-            "시험 안내") { reconnect(Step.RADIO) }
+    val trial = mode.trial
+    if (trial != null && !prefs.tested(plan, trial == Step.FLIGHT)) {
+        val why = when {
+            plan == null -> "현재 SIM 구성을 읽지 못했어요. SIM 관리자를 확인한 뒤 다시 시도하세요."
+            trial == Step.FLIGHT -> "비행기 모드는 모든 SIM이 끊겨요. LTE·NSA에서 한 번 시험하고 각 회선의 수신을 확인해 주세요."
+            else -> "${mode.label}에는 무선 재시작이 포함돼요. LTE·NSA에서 먼저 시험하고 보조 SIM 수신도 확인해 주세요."
+        }
+        val current = if (plan != null && r.mode == Mode.SA) " 지금은 SA라서 시험할 수 없어요." else ""
+        val prompt = AlertDialog.Builder(this).setTitle("${trial.label} 시험이 필요해요")
+            .setMessage("$why$current\n\n시험 없이 쓰려면 ‘데이터만’을 선택하세요. 다음 화면에서 허용하면 데이터 재연결로 바뀝니다.")
+            .setNeutralButton("데이터만") { _, _ ->
+                if (prefs.method(line.id) == selected) requestAuto(line.id, dataOnly = true)
+                else toast("재연결 방식이 바뀌었어요. 다시 확인하세요.")
+            }
+            .setNegativeButton("취소", null)
+        if (plan != null && r.mode.fallback) prompt.setPositiveButton("시험 안내") { _, _ ->
+            if (live.reading.line.id == line.id && simPlan(line.id) == plan && prefs.method(line.id) == selected)
+                reconnect(trial)
+            else toast("회선이나 재연결 방식이 바뀌었어요. 다시 확인하세요.")
+        }
+        prompt.show()
         return
     }
     val what = when (mode) {
         ReconnectMode.DATA -> "15초 전에 알리고 모바일 데이터를 껐다 켜요."
         ReconnectMode.RADIO -> "15초 전에 알리고 무선 전원을 재시작해요."
         ReconnectMode.STAGED -> "15초 예고 후 데이터를 다시 연결해요. 90초 뒤에도 NSA·LTE면 다시 15초 전에 알리고 무선 전원을 재시작해요. 두 단계가 각각 하루 한도에 포함됩니다."
+        ReconnectMode.FLIGHT -> "15초 전에 알리고 휴대폰 전체의 비행기 모드를 약 3초간 켰다 꺼요."
     }
     val risk = when {
+        mode == ReconnectMode.FLIGHT -> "모든 SIM의 전화·문자·데이터가 끊깁니다. 시험 후 모든 회선에서 수신을 확인한 경우에만 허용하세요. 해제되지 않으면 빠른 설정에서 직접 끄세요."
         plan == null -> "게임, 다운로드, VPN, 핫스팟 연결이 끊길 수 있어요."
         plan.peers.isNotEmpty() -> "전화·문자·데이터가 끊기며 보조 SIM도 영향을 받을 수 있어요. 수동 시험에서 두 회선의 수신 상태가 정상인지 확인한 경우에만 허용하세요."
         else -> "전화·문자·데이터가 끊길 수 있어요. 수동 시험 뒤 회선이 정상적으로 돌아온 경우에만 허용하세요."
     }
+    val switching = if (dataOnly) "${selected.label} 대신 데이터 재연결로 변경합니다. 무선 전원과 비행기 모드는 바꾸지 않아요.\n\n" else ""
+    val authorize = when {
+        dataOnly -> "데이터만 허용"
+        mode == ReconnectMode.FLIGHT -> "모든 SIM 영향 확인·허용"
+        else -> "이 회선만 허용"
+    }
     dialog("${line.label}에서 자동 재연결",
-        "SA를 벗어나 NSA·LTE가 ${prefs.waitMinutes}분 이상 지속되면 $what\n\n$risk SA 복귀는 보장되지 않습니다.\n\n" +
+        "${switching}SA를 벗어나 NSA·LTE가 ${prefs.waitMinutes}분 이상 지속되면 $what\n\n$risk SA 복귀는 보장되지 않습니다.\n\n" +
             "이탈당 한 차례, 자동 동작은 하루 최대 ${budget.dailyCap}회입니다. 수동 시험을 포함한 마지막 시도에서 ${budget.intervalMinutes}분이 지난 뒤 새 자동 시도를 시작해요. 통화 중에는 보류합니다.",
-        "이 회선만 허용") {
-        if (live.reading.line.id == line.id && shizukuState() == LinkState.READY &&
-            prefs.method(line.id) == mode && !live.cycling && prefs.pendingRestore < 0 &&
+        authorize) {
+        if (live.running && live.reading.line.id == line.id && shizukuState() == LinkState.READY &&
+            prefs.method(line.id) == selected && !live.cycling && !repairing && prefs.pendingRestore < 0 &&
+            prefs.autoId < 0 && alerts.canWarn() &&
             SubscriptionManager.getDefaultDataSubscriptionId() == line.id &&
             SubscriptionManager.getActiveDataSubscriptionId() == line.id &&
-            (plan == null || (prefs.tested(plan) && simPlan(line.id) == plan))) {
-            prefs.setAuto(line, plan)
+            (plan == null || simPlan(line.id) == plan) && prefs.setAuto(line, plan, dataOnly)) {
             changed()
+            toast("${line.label} · ${mode.label} 자동 사용을 켰어요.")
         } else toast("회선이나 권한이 바뀌었어요. 다시 확인하세요.")
     }
+}
+
+fun MainActivity.checkFlightRestore() {
+    AlertDialog.Builder(this).setTitle("비행기 모드와 모든 SIM 확인")
+        .setMessage("빠른 설정에서 비행기 모드를 끈 뒤 각 SIM의 전화·문자·데이터를 확인하세요. 정상 수신을 확인하면 경고를 닫을 수 있어요. 자동 재연결은 꺼지며 다음 자동 허용 전 다시 시험해야 해요.")
+        .setNegativeButton("취소", null)
+        .setNeutralButton("설정 열기") { _, _ -> open(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)) }
+        .setPositiveButton("수신 확인 완료") { _, _ ->
+            if (!live.cycling && prefs.flightPending &&
+                Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, -1) == 0) {
+                prefs.finishRepair()
+                changed()
+            } else toast("비행기 모드를 끄고 복구가 끝난 뒤 확인하세요.")
+        }.show()
 }
 
 fun MainActivity.repairRadio() {

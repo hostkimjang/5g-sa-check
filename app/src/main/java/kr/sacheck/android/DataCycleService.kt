@@ -24,6 +24,34 @@ class DataCycleService(private val app: Context) : IDataCycle.Stub() {
     }
 
     @Synchronized
+    override fun inspectAirplane(subscriptionId: Int, slots: IntArray): Int =
+        flight(subscriptionId, slots, null)
+
+    @Synchronized
+    override fun cycleAirplane(subscriptionId: Int, slots: IntArray, guard: IRadioGuard): Int =
+        flight(subscriptionId, slots, guard)
+
+    private fun flight(id: Int, slots: IntArray, guard: IRadioGuard?): Int {
+        val plan = SimPlan.decode(id, slots) ?: return CycleResult.FLIGHT_BLOCKED
+        if (used || Binder.getCallingUid() != app.applicationInfo.uid) return CycleResult.FLIGHT_BLOCKED
+        used = true
+        val token = Binder.clearCallingIdentity()
+        try {
+            val control = try {
+                initializePhoneServices()
+                val ctx = if (Process.myUid() == 2000) app.createPackageContext("com.android.shell", 0) else app
+                SystemFlight(ctx, plan, guard)
+            } catch (_: Exception) { return CycleResult.FLIGHT_UNSUPPORTED }
+            if (guard != null) return runFlightCycle(control)
+            return try {
+                if (control.isOff() && control.inspect()) CycleResult.OK else CycleResult.FLIGHT_BLOCKED
+            } catch (_: Exception) { CycleResult.FLIGHT_UNSUPPORTED }
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    @Synchronized
     override fun inspectRadio(subscriptionId: Int, slots: IntArray): Int =
         withRadio(SimPlan.decode(subscriptionId, slots)) {
             if (it.inspect()) CycleResult.OK else CycleResult.RADIO_BLOCKED

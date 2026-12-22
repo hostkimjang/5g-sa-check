@@ -36,7 +36,7 @@ private fun MainActivity.openMap(start: Long, end: Long, sim: Int?, focus: Long)
     }
     val settings = getSharedPreferences("street_map", android.content.Context.MODE_PRIVATE)
     if (settings.getBoolean("accepted", false)) launch() else dialog("도로 지도를 열까요?",
-        "지도를 볼 때 OpenStreetMap에 IP 주소와 지도 영역이 전달됩니다. 확대할수록 더 좁은 영역을 요청해요. 셀 코드와 관측 좌표는 지도 위에 이 앱이 직접 표시합니다.\n\n표시는 휴대폰의 관측 위치입니다. 기지국 좌표나 통신사 서비스 구역은 알 수 없어요.",
+        "지도를 볼 때 OpenStreetMap에 IP 주소와 지도 영역이 전달됩니다. 확대할수록 더 좁은 영역을 요청해요. 셀 코드와 관측 좌표는 이 앱에서만 표시합니다.\n\n점은 휴대폰의 관측 위치입니다. 이동 중 측정값으로 그린 점선은 LTE 기지국 후보 영역이며 실제 안테나 좌표는 알 수 없어요.",
         "지도 열기") { settings.edit().putBoolean("accepted", true).apply(); launch() }
 }
 
@@ -46,11 +46,15 @@ class MapActivity : Screen() {
     private lateinit var list: ScrollView
     private lateinit var error: TextView
     private lateinit var header: TextView
+    private lateinit var tabs: LinearLayout
     private var offset = 0
     private var index = 0
     private var loading = false
     private var points = emptyList<Observation>()
     private var total = 0
+    private var surveyVisible = false
+    private var survey: SurveyResult? = null
+    private var sampleIndex = -1
     private val whenAt = SimpleDateFormat("M/d HH:mm:ss", Locale.KOREA)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,10 +72,17 @@ class MapActivity : Screen() {
             pad(10, 14); contentDescription = "현재 묶음 전체 보기"; tap { map.fit() }
         })
         val side = wide || resources.configuration.screenHeightDp < 460 && widthDp >= 560
+        val tabRow = root.put(row()).apply { pad(pad, 5) }
+        tabs = tabRow.put(row(), weight = 1f).apply {
+            background = shape(faint, 15)
+            pad(4, 4)
+        }
+        bindTabs()
         val body = root.put(if (side) row() else col(), weight = 1f, w = -1, h = 0)
         val box = body.put(FrameLayout(this), weight = 1f, w = if (side) 0 else -1, h = if (side) -1 else 0)
         map = BandMap(this)
         map.pick = ::choose
+        map.pickSample = ::highlight
         map.report = { missing ->
             error.visibility = if (missing) View.VISIBLE else View.GONE
         }
@@ -113,6 +124,8 @@ class MapActivity : Screen() {
         details.label("관측 지점을 불러오고 있어요.", 15, muted)
         setContentView(root)
         val focus = savedInstanceState?.getLong("time") ?: intent.getLongExtra("focus", 0L)
+        surveyVisible = savedInstanceState?.getBoolean("survey") == true
+        sampleIndex = savedInstanceState?.getInt("sample") ?: -1
         load(savedInstanceState?.getInt("offset") ?: 0, focus)
     }
 
@@ -133,12 +146,12 @@ class MapActivity : Screen() {
             points = result.points
             index = if (olderEdge) points.lastIndex else points.indexOfFirst { it.at == focus }.coerceAtLeast(0)
             map.display(points, index, focus > 0 || offset > 0 || olderEdge)
-            describe()
+            if (surveyVisible) showSignal() else describe()
         }
     }
 
     private fun choose(i: Int) {
-        if (loading) return
+        if (loading || surveyVisible) return
         when {
             i in points.indices -> {
                 index = i
@@ -148,6 +161,118 @@ class MapActivity : Screen() {
             i >= points.size && offset + points.size < total -> load(offset + points.size)
             i < 0 && offset > 0 -> load((offset - ObservationStore.PAGE).coerceAtLeast(0), olderEdge = true)
         }
+    }
+
+    private fun bindTabs() {
+        tabs.removeAllViews()
+        listOf("전환 기록", "셀 신호").forEachIndexed { i, name ->
+            val selected = surveyVisible == (i == 1)
+            val tab = text(name, 15, if (selected) accent else muted, if (selected) 700 else 550)
+            tab.gravity = Gravity.CENTER
+            tab.isSelected = selected
+            tab.minimumHeight = 42.dp
+            tab.tap(if (selected) surface else Color.TRANSPARENT, 12) {
+                if (!selected && !loading && points.isNotEmpty()) {
+                    if (i == 1) showSignal() else {
+                        surveyVisible = false
+                        survey = null
+                        sampleIndex = -1
+                        map.display(points, index, true)
+                        map.contentDescription = "휴대폰에서 관측한 밴드 지도. 지점을 누르거나 이전과 다음으로 선택하세요."
+                        bindTabs()
+                        describe()
+                    }
+                }
+            }
+            tabs.put(tab, weight = 1f)
+        }
+    }
+
+    private fun showSignal() {
+        val visit = points[index]
+        surveyVisible = true
+        loading = true
+        bindTabs()
+        header.text = "셀 신호 지도"
+        details.removeAllViews()
+        details.label("이 셀의 측정 지점을 모으고 있어요.", 14, muted)
+        Journal.get(this).surveyAt(visit, intent.getLongExtra("end", 0L)) { result ->
+            if (isFinishing || isDestroyed) return@surveyAt
+            loading = false
+            val data = result ?: SurveyResult(emptyList(), null,
+                if (SurveyKey.from(visit.line, visit.signal) == null) "이 기록에는 주 셀 코드나 채널이 없어 비교할 수 없어요."
+                else "측정 기록을 읽지 못했어요. 잠시 뒤 다시 열어 주세요.")
+            survey = data
+            map.displaySurvey(data)
+            val selected = sampleIndex.takeIf { it in data.samples.indices }
+                ?: data.strongest ?: if (data.samples.isEmpty()) -1 else 0
+            highlight(selected)
+        }
+    }
+
+    private fun highlight(i: Int) {
+        val result = survey ?: return
+        val v = points[index]
+        sampleIndex = i
+        if (i >= 0) map.highlightSample(i)
+        val reading = result.samples.getOrNull(i)
+        val zone = result.candidate
+        details.removeAllViews()
+        val caption = listOfNotNull(v.line.label, v.signal.band?.let { v.signal.bands }, v.signal.cellLabel?.let { "셀 $it" },
+            v.signal.channelLabel).joinToString("  ·  ")
+        details.label(caption, 13, muted, 550)
+        val title = when {
+            zone != null -> "LTE 기지국 후보  ·  반경 약 ${zone.radius}m"
+            result.samples.isEmpty() -> "측정 지점 없음"
+            v.signal.mode == Mode.SA -> "5G 신호 분포"
+            else -> "LTE 신호 분포"
+        }
+        details.label(title, 19, ink, 720, 6)
+        val counts = "측정 지점 ${result.samples.size}곳" +
+            (if (v.signal.mode != Mode.SA) "  ·  LTE TA ${result.withTa}곳" else "") +
+            (zone?.let { "  ·  추정에 ${it.used}곳 사용" } ?: "")
+        if (reading != null) {
+            details.label(counts, 13, muted, 500, 5)
+            val panel = details.put(col(), top = 11).apply { pad(12, 10); background = shape(pageColor, 14) }
+            val head = panel.put(row())
+            head.dot(signalColor(reading.dbm), 10)
+            val name = if (i == result.strongest) "가장 강한 신호" else "선택한 지점"
+            val power = reading.dbm?.let { "$it dBm" } ?: "세기 미확인"
+            head.put(text(name, 14, ink, 600), left = 7, weight = 1f)
+            head.put(text(power, 18, accent, 720))
+            val info = listOfNotNull(whenAt.format(Date(reading.wall)), "±${reading.point.accuracy}m",
+                reading.ta?.let { "TA $it" }).joinToString("  ·  ")
+            panel.label(info, 13, muted, top = 3)
+            val legend = details.put(row(), top = 10)
+            listOf(-80 to "강함", -95 to "보통", -115 to "약함").forEach { (dbm, label) ->
+                legend.dot(signalColor(dbm), 8)
+                legend.put(text(label, 13, muted), left = 5, weight = 1f)
+            }
+            legend.put(text("${i+1} / ${result.samples.size}", 13, muted, 550))
+            val controls = details.put(row(), top = 9)
+            fun option(text: String, target: Int?) {
+                val enabled = target != null && target != i && target in result.samples.indices
+                controls.put(action(text, color = if (enabled) soft else faint, tint = if (enabled) accent else muted) {
+                    if (target != null) highlight(target)
+                }.apply { isEnabled = enabled }, left = if (controls.childCount == 0) 0 else 5, weight = 1f)
+            }
+            option("이전", i + 1)
+            option("최강 신호", result.strongest)
+            option("다음", i - 1)
+        }
+        details.label(result.reason, 14, muted, top = 11)
+        details.label("${whenAt.format(Date(v.at))} 관측과 같은 회선·주 셀·채널에서 그날까지 모은 측정값이에요. 점은 휴대폰 위치예요. 신호가 가장 강한 곳과 기지국 위치는 다를 수 있어요.", 13, muted, top = 8)
+        if (v.signal.mode == Mode.NSA)
+            details.label("NSA에서는 LTE 주 셀을 비교해요. 5G 보조 셀의 위치는 추정하지 않아요.", 13, muted, top = 6)
+        details.put(action("전파누리 무선국 지도 열기 ↗", Glyph.PIN) {
+            val site = Uri.parse("https://spectrummap.kr/gis/mobile_service.do?menuNo=300480")
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, site)) }
+                .onFailure { AlertDialog.Builder(this).setTitle("브라우저에서 열어 주세요")
+                    .setMessage(site.toString()).setPositiveButton("닫기", null).show() }
+        }, top = 12)
+        details.label("외부 브라우저에서 직접 비교합니다. 좌표와 셀 코드는 링크에 넣지 않아요.", 12, muted, top = 7)
+        map.contentDescription = "$title. $counts. ${result.reason}"
+        list.scrollTo(0, 0)
     }
 
     private fun describe() {
@@ -198,6 +323,8 @@ class MapActivity : Screen() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("offset", offset)
         outState.putLong("time", points.getOrNull(index)?.at ?: 0L)
+        outState.putBoolean("survey", surveyVisible)
+        outState.putInt("sample", sampleIndex)
         super.onSaveInstanceState(outState)
     }
     override fun onStart() { super.onStart(); map.resumeTiles() }

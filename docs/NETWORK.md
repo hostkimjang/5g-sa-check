@@ -14,6 +14,23 @@
 
 진단 화면의 필드명과 갱신 시점은 제조사·모뎀에 따라 달라질 수 있습니다. [LTE 채널 번호 표](https://www.etsi.org/deliver/etsi_ts/136100_136199/136101/17.12.00_60/ts_136101v171200p.pdf#page=189)와 [NR 밴드 표](https://www.etsi.org/deliver/etsi_ts/138100_138199/13810101/15.22.00_60/ts_13810101v152200p.pdf#page=19)도 별개입니다. 안드로이드의 [NSA 표시 값](https://developer.android.com/reference/android/telephony/TelephonyDisplayInfo#OVERRIDE_NETWORK_TYPE_NR_NSA)은 EN-DC를 지원하는 경우와 실제 보조 셀에 연결된 경우를 모두 포함할 수 있습니다. [AOSP의 NR 상태 설명](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android17-release/telephony/java/android/telephony/NetworkRegistrationInfo.java#165)도 두 상태를 구분합니다.
 
+## 국내 기지국을 지도에서 확인하는 방법
+
+- [한국방송통신전파진흥원 전파누리의 이동통신 무선국 찾기](https://spectrummap.kr/gis/mobile_service.do?menuNo=300480)에서 주변 무선국을 확인할 수 있습니다. 앱에서 이 지도를 여는 링크는 메뉴 번호만 포함합니다. 화면에 보이는 가까운 무선국이 내 휴대폰이 접속한 안테나라고 단정할 수 없습니다.
+- [OpenCellID 국가별 통계](https://opencellid.org/stats.php)에는 한국에서 수집한 셀도 있습니다. 커뮤니티가 관측한 셀 수와 물리적인 기지국 수는 다릅니다. 특히 한국 NR에 대해 등록된 자료가 적습니다. [셀 위치 조회](https://wiki.opencellid.org/docs/api/cell-position)는 국가·통신사·지역·셀 식별값 등을 사용합니다. SA 체크는 원래 셀 ID를 저장하거나 외부에 조회하지 않습니다. 화면에 보이는 셀 코드는 이 앱을 설치한 기기 안에서 기록을 구분할 때만 씁니다.
+- 이 자료들만으로 국내 3사의 모든 LTE·5G 셀 식별값을 실제 안테나 좌표와 바로 연결할 수 있는 공개 DB는 확인하지 못했습니다. 전파누리와 OpenCellID의 결과를 앱의 추정에 섞지 않습니다.
+
+### 이동 측정으로 후보를 좁히는 원리
+
+휴대폰이 있는 지점에서 방향각을 재는 대신, 서로 다른 여러 지점에서 **같은 주 셀까지의 거리 단서**를 비교합니다. 한곳에서 LTE·SA를 여러 번 오가거나 n78이 보인다는 정보만으로 기지국 위치를 구할 수 없습니다.
+
+1. Android의 [LTE Timing Advance](https://developer.android.com/reference/android/telephony/CellSignalStrengthLte#getTimingAdvance())는 단말의 송신 시점을 맞추는 값입니다. 활성 RRC 연결이 없으면 값이 없을 수 있습니다. [3GPP TS 36.213 4.2절](https://www.etsi.org/deliver/etsi_TS/136200_136299/136213/16.11.00_60/ts_136213v161100p.pdf#page=14)의 시간 단위를 적용하면 한 단계는 편도 약 78m에 해당합니다. [네덜란드 통계청의 연구 2.3절](https://www.cbs.nl/-/media/_pdf/2020/22/cbds_working_paper_location_estimation.pdf#page=10)에서도 거리 구간과 측정 오차를 설명합니다. 반사·중계·실내 환경 때문에 직선거리와 차이가 생깁니다.
+2. 선택일 끝까지 보관 중인 같은 데이터 SIM·셀 코드·망 종류·채널의 최근 표본을 최대 600건 읽습니다. 기준점에서 8km 안에 있는 측정값 중 25m 이내에 겹치는 지점을 합쳐 최대 160곳을 봅니다. 겹치면 TA가 있는 지점을 우선합니다. 같은 채널의 LTE·NSA는 LTE 주 셀 기준입니다.
+3. LTE TA가 있는 지점이 네 곳 이상이고 서로 다른 값이 있을 때, 가까운 측정 지점 주변을 격자로 나눠 거리 오차가 작은 위치를 찾습니다. 위치 정확도를 반영하고 개별 측정의 과도한 오차가 결과를 좌우하지 않게 합니다. 유효 지점이 네 곳 미만이거나 전체의 80% 미만, 거의 직선으로 분포하거나 다른 후보까지 포함한 범위가 지나치게 넓으면 원을 그리지 않습니다.
+4. 점선 반경은 비슷한 오차를 내는 격자와 측정 해상도를 고려해 100~500m 범위로 표시합니다. 통계적 신뢰구간이나 정확도 보장이 아닙니다. [NR의 getTimingAdvanceMicros](https://developer.android.com/reference/android/telephony/CellSignalStrengthNr#getTimingAdvanceMicros())는 이름과 달리 규격의 명령 인덱스이므로 마이크로초나 LTE 거리로 바꾸지 않습니다. 신호 세기만으로 거리를 추정하지도 않습니다.
+
+표시 조건은 앱의 보수적인 경험값입니다. 실제 안테나 위치를 알고 수집한 국내 실측 자료로 오차를 검증하지는 못했습니다. [측정 켜기와 표본 읽기](GUIDE.md#셀-신호와-lte-기지국-후보)
+
 ## 데이터 재연결과 비행기 모드가 다른 이유
 
 기본 방식인 **데이터 재연결**은 Shizuku를 통해 해당 SIM의 사용자 데이터 설정을 껐다 켭니다. [안드로이드 데이터 연결 제어 API](https://developer.android.com/reference/android/telephony/TelephonyManager#setDataEnabledForReason(int,%20boolean))는 사용자의 데이터 연결을 제어합니다. 이 조작만으로 휴대전화가 LTE 등록을 해제하거나 다른 셀에 등록하도록 강제할 수 없습니다.
@@ -36,6 +53,12 @@ v1.2.0의 **무선 재시작**은 [Shizuku UserService](https://github.com/Rikka
 2. **꺼짐 확인**에는 최대 20초를 둡니다. 무선 전원이 꺼지고 [서비스 상태](https://developer.android.com/reference/android/telephony/ServiceState#STATE_POWER_OFF)가 전원 꺼짐이며 셀룰러 패킷 등록이 사라져야 합니다. 정상이라면 약 1.3초 더 기다립니다. 보조 회선의 등록에 이상이 감지되면 즉시 원래 회선의 전원을 켜도록 요청하고 지연된 꺼짐도 확인합니다.
 3. **복구**는 처음 선택한 회선과 슬롯만 대상으로 전원 켜기를 최대 3번 시도합니다. 비행기 모드가 켜지거나 슬롯이 바뀌면 전원을 제어하지 않습니다. 원래 회선의 전원 켜짐, 패킷 등록, 데이터 활성화와 연결을 확인합니다. 결과가 불확실하면 후속 시도를 막고 [회선 복구 안내](GUIDE.md#무선-재시작-시험과-회선-복구)를 표시합니다.
 4. **SA 관측**은 재등록 확인 후 최대 90초입니다. LTE로 재등록된 경우도 구분해서 표시합니다. 기기가 보고하는 상태만 확인할 수 있어 통신사 코어망의 실제 가입자 등록 해제 메시지나 다른 SIM의 모든 순간적인 수신 중단을 확인할 수는 없습니다.
+
+## 비행기 모드를 별도로 선택했을 때
+
+v1.4.0의 비행기 모드 방식은 Shizuku에서 [Android 연결 서비스의 비행기 모드 명령](https://android.googlesource.com/platform/packages/modules/Connectivity/+/182e4eb5e43b7925233bc07ed800f58b6e5e6766/service/src/com/android/server/ConnectivityService.java#12336)을 이용합니다. 제조사에서 막을 수 있는 기능입니다. 기기가 보고한 데이터 SIM과 활성 SIM·슬롯 구성, 셀룰러 망 등록, 통화·로밍 여부를 확인합니다. 전환 직전 앱에서 보호 조건을 다시 확인합니다. 이미 비행기 모드가 켜져 있거나 상태를 확인할 수 없으면 시작하지 않습니다.
+
+한 프로세스가 켜기와 해제를 함께 담당합니다. 켜짐을 확인하면 약 3초 뒤 해제하고, 해제가 확인되지 않으면 최대 세 번 해제를 요청합니다. 모든 활성 SIM의 등록과 주 데이터 연결을 최대 약 30초 동안 확인합니다. 전화·문자 수신은 직접 점검해야 합니다. 앱·Shizuku·시스템 중단이나 제조사 동작으로 복구가 지연되거나 실패할 수 있습니다. [사용자 확인과 복구 절차](GUIDE.md#비행기-모드-시험과-복구)
 
 ## Android 16 에뮬레이터 비교 실험
 
@@ -70,7 +93,7 @@ Android 16 단일 SIM 에뮬레이터에서 LTE에 등록한 뒤 시험 모뎀�
 
 ## 같은 장소에서 원인을 좁히는 방법
 
-통화나 핫스팟, 중요한 전송이 없는 상황에서만 비교하세요. 비행기 모드는 두 SIM 모두에 영향을 줄 수 있습니다. 앱이 자동으로 비행기 모드를 전환하지 않습니다.
+통화나 핫스팟, 중요한 전송이 없는 상황에서만 비교하세요. 비행기 모드는 두 SIM 모두에 영향을 줍니다. 자동 재연결을 끄고 시험하세요.
 
 1. 같은 위치, 같은 기본 데이터 SIM, 같은 네트워크 설정에서 비교합니다. 수동으로 비교할 때는 앱의 자동 재연결을 꺼서 두 시도가 섞이지 않게 합니다.
 2. **그대로 대기**, **데이터만 재연결**, **무선 재시작**, **직접 비행기 모드를 켰다 끄기**를 별개로 비교합니다. 비슷한 LTE 상태가 다시 발생했을 때 각각 90초간 관찰합니다. 한 방법을 시험하는 도중 다른 방법을 적용했다면 첫 결과를 미확인으로 둡니다.

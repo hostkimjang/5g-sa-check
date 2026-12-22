@@ -179,8 +179,9 @@ class Radio(
         val flight = ctx.airplane()
         val route = ctx.route()
         val phone = tm
+        val recording = if (bandsEnabled) prefs.recording else Recording.OFF
         bandMonitor.watch(if (bandsEnabled && ctx.canReadBands() && !flight) phone else null,
-            bandsEnabled && prefs.recording >= Recording.CELLS)
+            recording >= Recording.CELLS, recording == Recording.SURVEY)
         if (phone == null || info == null) {
             val mode = if (flight) Mode.AIRPLANE else Mode.NO_SIM
             return Reading(Line.NONE, mode, route, mode.label, mode.label)

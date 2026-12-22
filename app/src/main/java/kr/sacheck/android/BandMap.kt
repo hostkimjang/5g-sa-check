@@ -3,6 +3,7 @@ package kr.sacheck.android
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.GestureDetector
@@ -15,16 +16,29 @@ import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+internal fun signalColor(dbm: Int?) = when {
+    dbm == null -> Color.rgb(90, 100, 117)
+    dbm >= -90 -> Color.rgb(0, 121, 104)
+    dbm >= -105 -> Color.rgb(212, 126, 16)
+    else -> Color.rgb(187, 68, 78)
+}
+
 /** Native map with a local overlay. Observations are discrete points, not a reconstructed route. */
 class BandMap(context: Context) : View(context) {
     private val screen get() = context as Screen
     var pick: (Int) -> Unit = {}
+    var pickSample: (Int) -> Unit = {}
     var report: (Boolean) -> Unit = {}
     private val d = resources.displayMetrics.density
     private val tileSize = (256 * d).toDouble()
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var visits = emptyList<Observation>()
     private var points = emptyList<World>()
+    private var survey: SurveyResult? = null
+    private var samples = emptyList<World>()
+    private var highlight = -1
+    private val zoneColor = Color.rgb(82, 64, 183)
+    private val dash = DashPathEffect(floatArrayOf(7 * d, 5 * d), 0f)
     private var frame: MapFrame? = null
     private var focus = 0
     private var tiles: MapTiles? = null
@@ -35,10 +49,30 @@ class BandMap(context: Context) : View(context) {
     private var pinching = false
 
     fun display(list: List<Observation>, index: Int, centerOnPoint: Boolean) {
+        survey = null
+        samples = emptyList()
         visits = list
         points = list.map { requireNotNull(it.point).project() }
         focus = index
         if (centerOnPoint) select(index, true) else fit()
+    }
+
+    internal fun displaySurvey(result: SurveyResult) {
+        survey = result
+        samples = result.samples.map { it.point.project() }
+        highlight = result.strongest ?: if (samples.isNotEmpty()) 0 else -1
+        fit()
+    }
+
+    fun highlightSample(i: Int) {
+        if (i !in samples.indices) return
+        highlight = i
+        if (frame == null) return
+        val p = samples[i]
+        if (px(p) !in 40*d..width-40*d || py(p) !in 66*d..height-34*d) {
+            frame = frame?.copy(center = p)
+            layoutTiles()
+        } else invalidate()
     }
 
     fun resumeTiles() {
@@ -62,7 +96,19 @@ class BandMap(context: Context) : View(context) {
 
     fun fit() {
         if (width == 0 || height == 0 || points.isEmpty()) return
-        frame = MapFrame.fit(points, (width - 116 * d) / tileSize, (height - 110 * d) / tileSize)
+        val shown = when {
+            survey == null -> points
+            samples.isEmpty() -> listOf(points[focus])
+            else -> buildList {
+                addAll(samples)
+                survey?.candidate?.let {
+                    val delta = it.radius / it.metresPerWorld
+                    add(it.center.move(-delta, -delta))
+                    add(it.center.move(delta, delta))
+                }
+            }
+        }
+        frame = MapFrame.fit(shown, (width - 116 * d) / tileSize, (height - 140 * d) / tileSize)
         layoutTiles()
     }
 
@@ -124,6 +170,7 @@ class BandMap(context: Context) : View(context) {
                 pen.style = Paint.Style.FILL
             }
         }
+        survey?.let { drawSignal(canvas, it); return }
         val selected = visits[focus]
         val x = px(points[focus])
         val y = py(points[focus])
@@ -166,13 +213,77 @@ class BandMap(context: Context) : View(context) {
         pen.isFakeBoldText = false
     }
 
+    private fun drawSignal(canvas: Canvas, result: SurveyResult) {
+        val candidate = result.candidate
+        if (candidate != null) {
+            val x = px(candidate.center)
+            val y = py(candidate.center)
+            val r = (scale * candidate.radius / candidate.metresPerWorld).toFloat()
+            pen.color = zoneColor
+            pen.alpha = 42
+            canvas.drawCircle(x, y, r, pen)
+            pen.style = Paint.Style.STROKE
+            pen.strokeWidth = 2.4f*d
+            pen.alpha = 230
+            pen.pathEffect = dash
+            canvas.drawCircle(x, y, r, pen)
+            pen.pathEffect = null
+            pen.style = Paint.Style.FILL
+            badge(canvas, x, y, "LTE 후보", zoneColor)
+        }
+        if (samples.isEmpty()) {
+            val x = px(points[focus])
+            val y = py(points[focus])
+            pen.color = screen.navy
+            canvas.drawCircle(x, y, 6*d, pen)
+            badge(canvas, x, y - 26*d, "휴대폰 관측점", screen.navy)
+            return
+        }
+        for (i in samples.indices) {
+            if (i == highlight) continue
+            val x = px(samples[i])
+            val y = py(samples[i])
+            pen.color = Color.WHITE
+            canvas.drawCircle(x, y, 7.5f*d, pen)
+            pen.color = signalColor(result.samples[i].dbm)
+            canvas.drawCircle(x, y, 5.5f*d, pen)
+        }
+        val reading = result.samples[highlight]
+        val x = px(samples[highlight])
+        val y = py(samples[highlight])
+        pen.color = screen.navy
+        canvas.drawCircle(x, y, 12*d, pen)
+        pen.color = Color.WHITE
+        canvas.drawCircle(x, y, 9.5f*d, pen)
+        pen.color = signalColor(reading.dbm)
+        canvas.drawCircle(x, y, 7*d, pen)
+        val below = candidate != null && hypot(px(candidate.center)-x, py(candidate.center)-y+34*d) < 56*d
+        badge(canvas, x, y + (if (below) 34 else -34)*d, reading.dbm?.let { "$it dBm" } ?: "TA ${reading.ta}", screen.navy)
+    }
+
+    private fun badge(canvas: Canvas, x: Float, y: Float, label: String, color: Int) {
+        pen.textSize = 13 * d * resources.configuration.fontScale.coerceAtMost(1.4f)
+        pen.isFakeBoldText = true
+        pen.textAlign = Paint.Align.CENTER
+        val half = pen.measureText(label) / 2 + 10*d
+        val h = pen.textSize * .65f + 6*d
+        pen.color = color
+        canvas.drawRoundRect(x-half, y-h, x+half, y+h, 10*d, 10*d, pen)
+        pen.color = Color.WHITE
+        canvas.drawText(label, x, y - (pen.ascent() + pen.descent()) / 2, pen)
+        pen.isFakeBoldText = false
+    }
+
     private val touch = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onDoubleTap(e: MotionEvent): Boolean { zoom(1, e.x, e.y); return true }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (frame == null) return false
-            val near = points.indices.minByOrNull { hypot(px(points[it])-e.x, py(points[it])-e.y) } ?: return false
-            if (hypot(px(points[near])-e.x, py(points[near])-e.y) <= 24*d) pick(near)
+            val items = if (survey != null) samples else points
+            val near = items.indices.minByOrNull { hypot(px(items[it])-e.x, py(items[it])-e.y) } ?: return false
+            if (hypot(px(items[near])-e.x, py(items[near])-e.y) <= 24*d) {
+                if (survey != null) pickSample(near) else pick(near)
+            }
             return true
         }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {

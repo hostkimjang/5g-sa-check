@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.3.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.3.0)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.4.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.4.0)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.3.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.4.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.3.0.apk'
+$apk = '.\5G-SA-Check-1.4.0.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -61,6 +61,16 @@ adb -e shell am instrument -w -e previewNsa true kr.sacheck.android.test/android
 ```
 
 `previewNsa`는 테스트 APK에서 제공하는 모의 입력입니다. NSA 알림을 잠시 띄운 다음 지우며 통계에 쓰지 않습니다. Android 12에서는 알림 권한 부여 명령을 생략합니다. VPN 테스트는 `NetworkRequest`의 전송 유형 조합으로 분기 조건을 확인합니다. 실제 VPN 터널이나 망 설정을 만들지 않습니다.
+
+## v1.4.0 시험판 확인 범위
+
+- 단위 테스트 89개, Android 16(API 36) 에뮬레이터 계측 테스트 16개를 통과했습니다. Debug·Local·Release 빌드에 성공했고 Lint는 각각 오류 0개, 기존 경고 6개입니다.
+- v1.3.0에서 단계별 재연결과 무선 시험 미완료 상태를 재현했습니다. v1.4.0에서는 데이터만 허용하는 경로와 취소 시 기존 설정 유지, 방식별 시험 분리, SIM·슬롯 구성 변경과 실행 중 보호 조건을 확인했습니다.
+- 단일 SIM 에뮬레이터와 Shizuku 13.6.0에서 비행기 모드 수동 시험, 별도 허용 후 자동 실행, 15초 예고 중 취소를 확인했습니다. 실제 시스템 설정은 자동 시험 때 꺼짐 → 켜짐 → 약 3.3초 후 꺼짐 순으로 바뀌고 데이터가 다시 연결됐습니다. 별도 수동 시험에서 켜진 순간 앱을 강제 종료한 뒤에도 모드가 해제됐습니다. 다시 실행하면 수신 확인 안내가 남고 자동 허용과 비행기 모드 시험 이력은 무효가 됐습니다.
+- DB 버전 3에서 4로 올리며 이동 측정 전용 `survey` 테이블과 인덱스를 추가했습니다. 기존 관측점을 유지하고 회선·주 셀·채널·망 종류·조회일이 맞는 값만 읽는지 검사했습니다. 셀·위치 기록만 삭제했을 때 시험용 신호 31건과 관측점 8건이 사라지고 기존 통계 구간 27건과 이벤트 39건은 남았습니다.
+- 에뮬레이터에서 LTE B42 신호와 모의 위치를 함께 기록했습니다. TA가 없어 기지국 후보는 표시되지 않았습니다. 별도의 모의 LTE B3 기록 12곳에서 반경 약 125m의 후보 원을, 같은 경로의 모의 NR n78 기록에서는 신호 세기만 확인했습니다. 고정점·직선 경로·모순된 값·늦게 온 측정값·보조 셀 등은 단위 테스트에 포함했습니다. 모의 기록은 배포 APK에 들어 있지 않습니다.
+- 접은 화면과 펼친 화면에 가까운 두 너비에서 지도·표본 선택을 확인했습니다. 외부 브라우저로 전달된 전파누리 주소에는 메뉴 번호만 있었습니다.
+- **미검증 범위**에 국내 통신망에서의 SA 복귀 효과, 갤럭시 Z 폴드7 One UI 9의 명령 지원 여부와 듀얼 SIM 동시 수신 복구, 실제 기지국과 추정 영역의 오차가 포함됩니다. 에뮬레이터 수치는 해당 실기기의 성공률이나 위치 정확도를 뜻하지 않습니다.
 
 ## v1.3.0 시험판 확인 범위
 

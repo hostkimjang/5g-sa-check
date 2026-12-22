@@ -74,7 +74,8 @@ data class Reading(
 enum class EventType {
     MODE, LOSS, BACK, AUTO, MANUAL, TOGGLED, FAILED, RECOVERED, STILL_LOW, UNVERIFIED, SKIPPED, BAND_CHANGE,
     INTERRUPTED, AIRPLANE_SA, RADIO_TOGGLED, RADIO_SA, RADIO_STILL_LOW, RADIO_UNVERIFIED,
-    RADIO_INTERRUPTED, RADIO_RESTORED, RADIO_PEER_LOSS, FOLLOW_UP_CANCELLED
+    RADIO_INTERRUPTED, RADIO_RESTORED, RADIO_PEER_LOSS, FOLLOW_UP_CANCELLED,
+    FLIGHT_TOGGLED, FLIGHT_STILL_LOW, FLIGHT_UNVERIFIED
 }
 
 data class Event(
@@ -125,6 +126,7 @@ class FallbackTracker {
     private var assisted = false
     private var flightLine = -1
     private var flightEnded: Long? = null
+    private var watchFlight = false
     var flightCount = 0
         private set
     var saCount = 0
@@ -136,6 +138,7 @@ class FallbackTracker {
         // before processing that change. A fresh radio registration is a separate observation.
         if (r.mode == Mode.AIRPLANE && mode != Mode.AIRPLANE) {
             flightCount++
+            watchFlight = false
             flightLine = if (line >= 0) line else r.line.id
             flightEnded = null
             pendingAt?.let {
@@ -150,6 +153,7 @@ class FallbackTracker {
         if ((r.line.id >= 0 && r.line.id != flightLine) || r.mode == Mode.OFF) {
             flightLine = -1
             flightEnded = null
+            watchFlight = false
         }
         val changeLine = line != r.line.id
         if (changeLine) {
@@ -221,10 +225,17 @@ class FallbackTracker {
         }
         flightEnded?.let { end ->
             val elapsed = now - end
-            if (elapsed > OBSERVE_AFTER) flightEnded = null
-            else if (mode == Mode.SA && line == flightLine) {
+            if (mode == Mode.SA && line == flightLine && elapsed <= OBSERVE_AFTER) {
                 events.add(Event(EventType.AIRPLANE_SA, mode, elapsed))
                 flightEnded = null
+                watchFlight = false
+            } else if (elapsed >= OBSERVE_AFTER) {
+                if (watchFlight && line == flightLine) {
+                    val low = elapsed <= OBSERVE_AFTER + 10_000 && mode.fallback
+                    events.add(Event(if (low) EventType.FLIGHT_STILL_LOW else EventType.FLIGHT_UNVERIFIED, mode, elapsed))
+                }
+                flightEnded = null
+                watchFlight = false
             }
         }
         return events
@@ -248,13 +259,14 @@ class FallbackTracker {
 
     fun canSchedule(now: Long, wait: Long, includeInitial: Boolean): Boolean =
         mode.fallback && !dismissed && (leftSa || includeInitial) &&
-            pendingAt == null && safeSince?.let { now - it >= wait } == true
+            pendingAt == null && !watchFlight && safeSince?.let { now - it >= wait } == true
 
     fun skip() { dismissed = true }
     fun startingAttempt() {
         skip()
         assisted = true
         flightEnded = null
+        watchFlight = false
     }
     fun awaitResult(now: Long, automatic: Boolean = false, radio: Boolean = false) {
         flightEnded = null
@@ -263,7 +275,13 @@ class FallbackTracker {
         pendingRadio = radio
         pendingKind = if (automatic) "자동" else "수동"
     }
-    fun remainingObservation(now: Long): Long? = pendingAt?.let { it + OBSERVE_AFTER - now }
+    // A fast SA recovery can already have been recorded before the helper returns.
+    // Reuse the observed OFF edge. Never start another 90-second window on callback.
+    fun watchFlightResult() {
+        watchFlight = flightEnded != null && line >= 0 && line == flightLine
+    }
+    fun remainingObservation(now: Long): Long? =
+        (if (watchFlight) flightEnded else pendingAt)?.let { it + OBSERVE_AFTER - now }
 }
 
 const val UNASSISTED = "no_action"

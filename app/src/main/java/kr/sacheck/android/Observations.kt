@@ -4,7 +4,7 @@ import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-enum class Recording { OFF, BANDS, CELLS, PLACES }
+enum class Recording { OFF, BANDS, CELLS, PLACES, SURVEY }
 
 /** Local, install-specific labels. Never persist the underlying CI, NCI or operator number. */
 class CellAliases(seed: ByteArray) {
@@ -91,13 +91,17 @@ class ObservationTracker {
         val old = last
         val prior = old?.signal
         val signal = Signal(r.mode, b.key, b.alias, b.channel)
-        val point = fix?.takeIf { level == Recording.PLACES && it.valid }
+        val point = fix?.takeIf { level >= Recording.PLACES && it.valid }
         val view = Observation(r.line, wall, signal, prior, point)
         // An unavailable field is not a change. Never infer a cell from a known band alone.
         if (prior != null && view.changes.isEmpty()) {
             val gained = prior.band == null && signal.band != null ||
                 prior.cell == null && signal.cell != null || prior.channel == null && signal.channel != null
-            if (!gained && (old.point != null || point == null)) return null
+            // Keep signal samples reachable after midnight or a large geographic jump,
+            // without making ordinary movement look like a serving-cell transition.
+            val newArea = level == Recording.SURVEY && point != null && old.point != null &&
+                (old.at < dayStart(wall, 1) || point.distanceFrom(old.point) > SURVEY_RADIUS)
+            if (!gained && !newArea && (old.point != null || point == null)) return null
         }
         last = view
         return view

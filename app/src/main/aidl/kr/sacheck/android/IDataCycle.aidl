@@ -9,5 +9,7 @@ interface IDataCycle {
     int inspectRadio(int subscriptionId, in int[] slots) = 3;
     int restartRadio(int subscriptionId, in int[] slots, IRadioGuard guard) = 4;
     int restoreRadio(int subscriptionId, int slot) = 5;
+    int cycleAirplane(int subscriptionId, in int[] slots, IRadioGuard guard) = 6;
+    int inspectAirplane(int subscriptionId, in int[] slots) = 7;
     void destroy() = 16777114;
 }

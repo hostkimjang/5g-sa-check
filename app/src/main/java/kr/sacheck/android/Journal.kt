@@ -11,10 +11,11 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /** All writes, live interval accounting and queries share one ordered background queue. */
-class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 3) {
+class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 4) {
     private val cacheFolder = MapTiles.directory(context)
     private val bandChanges = BandTransitions()
     private val observations = ObservationTracker()
+    private val survey = SurveyRecorder()
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var open: Reading? = null
@@ -30,11 +31,13 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         db.execSQL("CREATE TABLE events (sub INTEGER, label TEXT, at INTEGER, type TEXT, mode TEXT, duration INTEGER, note TEXT)")
         db.execSQL("CREATE INDEX event_time ON events(at)")
         ObservationStore.create(db)
+        SurveyStore.create(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE spans ADD COLUMN band TEXT")
         if (oldVersion < 3) ObservationStore.create(db)
+        if (oldVersion < 4 && newVersion >= 4) SurveyStore.create(db)
     }
 
     private fun segment(wall: Long, mono: Long): Segment? {
@@ -52,8 +55,9 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         io.execute {
             val prev = open
             val bandEvent = bandChanges.observe(r, mono)
-            if (r == null) observations.clear()
+            if (r == null) { observations.clear(); survey.clear() }
             val visit = recording?.let { observations.observe(r, it, position, wall, mono) }
+            val sample = recording?.let { survey.observe(r, it, position, wall, mono) }
             val changed = prev?.line != r?.line || prev?.mode != r?.mode || prev?.band?.key != r?.band?.key
             val flush = changed || mono - startMono >= 5 * MINUTE
             val span = if (flush) segment(wall, mono) else null
@@ -63,7 +67,7 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                 startMono = mono
                 open = r
             }
-            if (span == null && events.isEmpty() && bandEvent == null && visit == null &&
+            if (span == null && events.isEmpty() && bandEvent == null && visit == null && sample == null &&
                 wall - lastPurge < 6 * 60 * MINUTE) return@execute
             try {
                 val db = writableDatabase
@@ -82,11 +86,13 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                     if (eventLine != null) events.forEach { insert(eventLine, it) }
                     if (r != null && bandEvent != null) insert(r.line, bandEvent)
                     if (visit != null) ObservationStore.insert(db, visit)
+                    if (sample != null) SurveyStore.insert(db, sample.first, sample.second)
                     if (wall - lastPurge >= 6 * 60 * MINUTE) {
                         val cutoff = arrayOf(dayStart(wall, 30).toString())
                         db.delete("spans", "end <= ?", cutoff)
                         db.delete("events", "at < ?", cutoff)
                         db.delete("observations", "at < ?", cutoff)
+                        db.delete("survey", "at < ?", cutoff)
                         lastPurge = wall
                     }
                     db.setTransactionSuccessful()
@@ -137,6 +143,18 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         }
     }
 
+    internal fun surveyAt(visit: Observation, end: Long, done: (SurveyResult?) -> Unit) {
+        val key = SurveyKey.from(visit.line, visit.signal)
+        if (key == null || visit.point == null) { done(null); return }
+        io.execute {
+            val result = try {
+                val data = SurveyStore.read(readableDatabase, key, dayStart(System.currentTimeMillis(), 30), end)
+                analyzeSurvey(key, visit.point, data)
+            } catch (_: android.database.SQLException) { null }
+            main.post { done(result) }
+        }
+    }
+
     fun clear(onlyCells: Boolean = false, done: (Boolean) -> Unit) {
         val wall = System.currentTimeMillis()
         val mono = SystemClock.elapsedRealtime()
@@ -146,6 +164,7 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                 db.beginTransaction()
                 try {
                     db.delete("observations", null, null)
+                    db.delete("survey", null, null)
                     if (!onlyCells) {
                         db.delete("events", null, null)
                         db.delete("spans", null, null)
@@ -153,6 +172,7 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
                 observations.clear()
+                survey.clear()
                 if (!onlyCells) {
                     startMono = mono
                     startWall = wall

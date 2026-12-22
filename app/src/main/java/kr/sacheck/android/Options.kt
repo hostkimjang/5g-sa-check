@@ -25,12 +25,14 @@ class Options(ctx: Context) {
         get() = when {
             !p.getBoolean("record_bands", false) -> Recording.OFF
             !p.getBoolean("record_cells", false) -> Recording.BANDS
-            p.getBoolean("record_places", false) -> Recording.PLACES
-            else -> Recording.CELLS
+            !p.getBoolean("record_places", false) -> Recording.CELLS
+            p.getBoolean("survey", false) -> Recording.SURVEY
+            else -> Recording.PLACES
         }
         set(value) = p.edit().putBoolean("record_bands", value >= Recording.BANDS)
             .putBoolean("record_cells", value >= Recording.CELLS)
-            .putBoolean("record_places", value == Recording.PLACES).apply()
+            .putBoolean("record_places", value >= Recording.PLACES)
+            .putBoolean("survey", value == Recording.SURVEY).apply()
     val bands get() = recording >= Recording.BANDS
     var waitMinutes: Int
         get() = p.getInt("wait", 3).coerceIn(1, 30)
@@ -40,10 +42,19 @@ class Options(ctx: Context) {
         set(value) = p.edit().putBoolean("initial", value).apply()
     val autoId: Int get() = p.getInt("auto", -1)
     val autoLabel: String get() = p.getString("label", "").orEmpty()
-    fun setAuto(line: Line, plan: SimPlan? = null) {
-        p.edit().putInt("auto", line.id).putString("label", line.label)
-            .putString("auto_sims", plan?.key)
-            .putBoolean("initial", false).apply()
+    fun setAuto(line: Line, plan: SimPlan? = null, dataOnly: Boolean = false): Boolean {
+        val choice = if (dataOnly || line.id < 0) ReconnectMode.DATA else method(line.id)
+        if (line.id >= 0 && (pendingRestore >= 0 ||
+                (choice.trial != null && (plan?.target?.id != line.id || !tested(plan, choice == ReconnectMode.FLIGHT)))))
+            return false
+        val edit = p.edit().putInt("auto", line.id).putString("label", line.label)
+            .putString("auto_sims", plan?.key?.takeIf { choice.trial != null })
+            .putBoolean("auto_flight", choice == ReconnectMode.FLIGHT)
+            .putBoolean("initial", false)
+        // Change the method only after explicit data-only consent, in the same edit.
+        if (dataOnly && line.id >= 0) edit.putString("method${line.id}", ReconnectMode.DATA.name)
+        edit.apply()
+        return true
     }
 
     fun method(id: Int): ReconnectMode {
@@ -61,23 +72,38 @@ class Options(ctx: Context) {
     // No phone numbers, SIM serials or network identifiers. A different subscription/slot
     // combination or firmware build invalidates the manual test for automation.
     private fun proof(plan: SimPlan) = "${Build.VERSION.INCREMENTAL}/${plan.key}"
-    fun tested(plan: SimPlan?) = plan != null && p.getString("trial", null) == proof(plan)
-    fun markTest(plan: SimPlan?) {
+    private fun trialKey(flight: Boolean) = if (flight) "flight_trial" else "trial"
+    fun tested(plan: SimPlan?, flight: Boolean = false) =
+        plan != null && p.getString(trialKey(flight), null) == proof(plan)
+    fun markTest(plan: SimPlan?, flight: Boolean = false) {
         // A fresh trial for another configuration cannot re-enable an old approval.
-        if (!tested(plan) && p.contains("auto_sims")) setAuto(Line.NONE)
-        p.edit().putString("trial", plan?.let(::proof)).apply()
+        if (!tested(plan, flight) && p.contains("auto_sims") && p.getBoolean("auto_flight", false) == flight)
+            setAuto(Line.NONE)
+        p.edit().putString(trialKey(flight), plan?.let(::proof)).apply()
     }
-    fun radioAllowed(plan: SimPlan?) = plan != null && tested(plan) &&
-        autoId == plan.target.id && p.getString("auto_sims", null) == plan.key
+    fun radioAllowed(plan: SimPlan?) = trialAllowed(plan, ReconnectMode.RADIO)
+    fun trialAllowed(plan: SimPlan?, mode: ReconnectMode): Boolean {
+        val flight = mode == ReconnectMode.FLIGHT
+        return plan != null && mode.trial != null && method(plan.target.id).trial == mode.trial &&
+            tested(plan, flight) && p.getBoolean("auto_flight", false) == flight &&
+            autoId == plan.target.id && p.getString("auto_sims", null) == plan.key
+    }
 
     val pendingRestore: Int get() = p.getInt("pending", -1)
     val pendingSlot: Int get() = p.getInt("pending_slot", -1)
-    val radioPending get() = pendingRestore >= 0 && pendingSlot >= 0
-    fun confirmed() = p.edit().remove("pending").remove("pending_slot").apply()
+    val flightPending get() = pendingRestore >= 0 && p.getBoolean("pending_flight", false)
+    val radioPending get() = pendingRestore >= 0 && pendingSlot >= 0 && !flightPending
+    fun confirmed() = p.edit().remove("pending").remove("pending_slot").remove("pending_flight").apply()
+    // Only call at a cold start or after the user verifies recovery, never while
+    // the current process is still waiting for a cycle to finish.
+    fun suspendInterruptedTrial() {
+        if (!radioPending && !flightPending) return
+        if (autoId >= 0) setAuto(Line.NONE)
+        if (p.contains(trialKey(flightPending))) markTest(null, flightPending)
+    }
     fun finishRepair() {
-        if (!radioPending) return
-        setAuto(Line.NONE)
-        markTest(null)
+        if (!radioPending && !flightPending) return
+        suspendInterruptedTrial()
         confirmed()
     }
 
@@ -102,12 +128,13 @@ class Options(ctx: Context) {
     )
 
     // Called before sending the request. A crash must not cause a second automatic attempt.
-    fun reserve(id: Int, automatic: Boolean, radioSlot: Int = -1): Boolean {
-        if (id < 0 || pendingRestore >= 0) return false
+    fun reserve(id: Int, automatic: Boolean, radioSlot: Int = -1, flight: Boolean = false): Boolean {
+        if (id < 0 || pendingRestore >= 0 || (flight && radioSlot >= 0)) return false
         val day = LocalDate.now()
         val budget = limit(day)
         if (automatic && budget.remainingToday == 0) return false
         val next = p.edit().putLong("last", System.currentTimeMillis())
+            .putBoolean("pending_flight", flight)
             .putInt("pending", id).putInt("pending_slot", radioSlot).putBoolean("hold$id", true)
         if (automatic) next.putInt("tries", budget.attemptsToday + 1)
             .putString("day", day.toString())

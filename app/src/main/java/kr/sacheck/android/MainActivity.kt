@@ -73,6 +73,7 @@ class MainActivity : Screen() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!live.cycling) prefs.suspendInterruptedTrial()
         tab = savedInstanceState?.getInt("tab") ?: 0
         days = savedInstanceState?.getInt("days", 1) ?: 1
         filter = savedInstanceState?.getInt("filter", -1)?.takeIf { it >= 0 }
@@ -292,7 +293,7 @@ class MainActivity : Screen() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == PHONE_CODE) launch()
-        if (code in BAND_CODE..(BAND_CODE + Recording.PLACES.ordinal)) {
+        if (code in BAND_CODE..(BAND_CODE + Recording.SURVEY.ordinal)) {
             if (preciseGranted()) enableRecording(Recording.entries[code - BAND_CODE])
             else {
                 dialog("정확한 위치 권한이 필요해요",
@@ -342,6 +343,8 @@ class MainActivity : Screen() {
                 "밴드 기록도 함께 켜요. 주 접속 셀을 이 앱에서만 비교할 수 있는 코드로 바꾸고 채널 번호를 기록해요. 원래 셀 ID와 좌표는 저장하지 않아요."
             Recording.PLACES -> "변경 지점의 위치를 기록할까요?" to
                 "밴드와 셀·채널 기록도 켜요. 감지 중 위치를 주기적으로 받아 첫 관측과 신호 변화 때 휴대폰 좌표와 정확도를 저장해요. 배터리 사용량이 늘 수 있어요.\n\n도로 지도를 열 때만 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요. 관측 좌표와 셀 코드를 직접 보내지 않아요."
+            Recording.SURVEY -> "이동 중 신호를 기록할까요?" to
+                "지도용 위치 기록도 켜요. 감지 중 같은 셀에 계속 연결돼 있어도 이동하면 시간·위치·셀 코드와 신호 세기, 제공되는 LTE 시간 조정값(TA)을 저장해요.\n\n이동 경로가 드러날 수 있고 배터리 사용량이 늘 수 있어요. 기록은 기기에 30일간 보관하며 외부 기지국 DB로 보내지 않아요. 끄면 지도용 위치 기록은 유지돼요. 지도에서는 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요."
         }
         dialog(title, "$detail\n\n‘앱 사용 중에만 허용’과 ‘정확한 위치’가 필요해요. 실시간 감지 중에는 화면을 닫아도 기록합니다. 최근 30일을 기기에 보관하고 설정에서 끄거나 삭제할 수 있어요.",
             "기록 켜기") { enableRecording(level) }
@@ -358,7 +361,7 @@ class MainActivity : Screen() {
 
     fun eraseRecords(onlyCells: Boolean) {
         val title = if (onlyCells) "셀·위치 기록을 삭제할까요?" else "모든 회선 기록을 삭제할까요?"
-        val message = if (onlyCells) "셀 코드, 채널, 좌표와 지도 캐시를 지웁니다. 기존 밴드 통계와 모드 기록은 유지해요."
+        val message = if (onlyCells) "셀 코드, 채널, 좌표, 이동 중 신호와 지도 캐시를 삭제해요. 모드와 밴드별 시간, 재연결 통계는 유지해요."
             else "통계와 최근 기록, 셀·위치 기록과 지도 캐시를 지웁니다. 재연결 한도와 설정은 유지해요."
         dialog(title, "$message\n\n삭제한 이력은 복구할 수 없어요. 기록이 켜져 있으면 새 관측부터 다시 저장합니다.", "삭제") {
             journal.clear(onlyCells) { ok ->
@@ -398,6 +401,10 @@ class MainActivity : Screen() {
             Route.VPN_UNKNOWN -> "VPN의 실제 연결 경로를 확인하지 못했어요. 모바일 데이터를 사용 중인지 먼저 확인하세요. VPN도 잠시 끊길 수 있어요.\n\n"
             Route.VPN_MOBILE -> "VPN 연결도 잠시 끊길 수 있어요. VPN 설정은 변경하지 않습니다.\n\n"
             else -> ""
+        }
+        if (step == Step.FLIGHT) {
+            confirmFlight(reading, vpn)
+            return
         }
         if (step.radio) {
             confirmRadio(reading, vpn)
