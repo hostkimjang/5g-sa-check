@@ -2,9 +2,11 @@
 
 **상단바에서 SA · NSA · LTE를 확인하고, 5G SA를 벗어난 뒤 얼마나 지나서 돌아왔는지 기록하는 안드로이드 앱입니다.** 듀얼 SIM에서는 현재 데이터를 쓰는 회선을 따라갑니다.
 
-[**v1.1.1 APK 다운로드**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.1/5G-SA-Check-1.1.1.apk) · [최신 버전과 변경 내역](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
+[**안정판 v1.1.1 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.1/5G-SA-Check-1.1.1.apk) · [**시험판 v1.2.0 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.2.0/5G-SA-Check-1.2.0.apk) · [변경 내역](https://github.com/hostkimjang/5g-sa-check/releases) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
 
 Android 12 이상 · 전화 기능이 있는 기기 · 한국어 · 인터넷 권한 없음
+
+> **[v1.2.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.2.0)** 에서는 비행기 모드를 켜지 않고 데이터 SIM의 무선 전원만 재시작하도록 요청할 수 있습니다. 통화·문자·데이터가 잠시 끊기고 보조 SIM에도 영향이 있을 수 있습니다. 국내 통신사와 듀얼 SIM 실기기 동작은 아직 확인하지 못했습니다. 기존 자동 설정은 데이터 재연결만 허용합니다. 시험판 설치 후 이전 버전으로 덮어쓰기는 제한됩니다.
 
 <p align="center">
   <img src="docs/screens/status.png" width="25%" alt="상단바에 SA가 표시되고 현재 밴드 n41과 오늘의 SA 비율이 보이는 화면">
@@ -16,7 +18,7 @@ Android 12 이상 · 전화 기능이 있는 기기 · 한국어 · 인터넷 �
 
 ## 시작하기
 
-1. [Releases](https://github.com/hostkimjang/5g-sa-check/releases/latest)에서 `.apk` 파일을 내려받아 설치합니다. 기존 공개판을 업데이트할 때는 앱을 지우지 말고 **감지 중지** 후 설치하세요.
+1. [Releases](https://github.com/hostkimjang/5g-sa-check/releases)에서 원하는 버전의 `.apk` 파일을 내려받아 설치합니다. 기존 공개판을 업데이트할 때는 앱을 지우지 말고 **감지 중지** 후 설치하세요.
 2. **실시간 감지 시작**을 누르고 전화 권한과 알림 권한을 허용합니다. 기본 감지와 통계에는 Shizuku나 위치 권한이 필요하지 않습니다.
 3. 상단바에서 모드를 확인합니다. 알림창을 내리면 데이터 SIM과 판정 근거가 보입니다. **데이터 설정**을 누르면 시스템 인터넷 패널을 열 수 있습니다.
 4. **통계**에서 오늘·7일·30일과 회선을 선택합니다. 밴드까지 보려면 **설정 → 주파수 밴드 → 밴드 기록**을 켜세요. 이때만 정확한 위치 권한이 필요합니다.
@@ -39,18 +41,25 @@ NSA는 LTE를 기반으로 5G NR을 함께 쓸 수 있는 방식입니다. **LTE
 ## LTE나 NSA에 계속 머무를 때
 
 - **기본 동작**은 대기 시간이 지나면 한 번 알리는 것입니다. 자동 재연결은 꺼져 있습니다.
-- **재연결**을 누르면 [Shizuku](https://shizuku.rikka.app/guide/setup/) 권한으로 확인한 회선의 데이터를 잠시 껐다 켭니다. 이후 90초 동안 SA가 관측되는지 확인합니다. 망 선택은 기기와 통신사에 달려 있습니다.
+- **재연결**은 기본적으로 [Shizuku](https://shizuku.rikka.app/guide/setup/) 권한으로 확인한 회선의 데이터만 잠시 껐다 켭니다. 이후 90초 동안 SA가 관측되는지 확인합니다. 망 선택은 기기와 통신사에 달려 있습니다.
 - **설정 → 재연결 진단**에서 데이터를 끄지 않고 Shizuku 호출, 전화 상태 변경 권한, 데이터 SIM, 연결 경로와 자동 시도 보류 사유를 확인합니다. 밴드 기록을 켜면 단말이 제공하는 접속 밴드도 표시합니다.
 - **VPN 사용 중 재연결 허용**은 기본값이 꺼짐입니다. 켜면 모바일 데이터 위에서 동작하는 VPN에도 적용됩니다. Wi-Fi·복수 경로·유선 연결에서는 보류하며, VPN의 실제 경로가 보이지 않을 때는 수동 확인만 가능합니다.
 
 **재연결 중에는 VPN, 게임, 다운로드, 핫스팟이 끊길 수 있습니다.** 자동 재연결을 켜면 15초 전에 알립니다. 알림을 눌러 건너뛸 수 있습니다. [자동 재연결 조건과 문제 해결](docs/GUIDE.md#재연결이-안-될-때)
 
-90초 뒤에도 NSA·LTE라면 **비행기 모드 설정**을 열 수 있습니다. 전환은 사용자가 직접 합니다. 비행기 모드가 켜지면 데이터 재연결 결과 확인을 멈추고, 해제 뒤 90초 안에 SA가 관측되는지 따로 집계합니다. [왜 데이터 재연결과 비행기 모드의 결과가 다를까요?](docs/NETWORK.md)
+### v1.2.0에서 데이터 SIM만 다시 망에 등록하려면
+
+1. 통화와 중요한 전송이 없을 때 **설정 → 재연결 진단**에서 회선, Shizuku와 무선 제어 지원 여부를 확인합니다.
+2. LTE·NSA일 때 **무선 재시작 시험**을 한 번 실행합니다. 회선이 다시 등록됐는지, 두 SIM 모두 전화와 문자를 받을 수 있는지 확인합니다. 재등록 뒤에도 통신망이 LTE를 선택할 수 있습니다.
+3. **재연결 방식 → 단계별 재연결**을 선택하면 데이터 재연결을 먼저 시도합니다. 90초 뒤에도 LTE·NSA면 수동 사용 시 **무선 재시작** 버튼이, 자동 사용 시 조건을 다시 확인한 뒤 별도의 15초 예고가 나타납니다.
+4. 자동으로 사용하려면 **자동 재연결 → 이 회선만 허용**을 선택합니다. 방식 변경 시 자동 재연결이 꺼집니다. 수동 시험 후 새 자동 시도까지 최소 30분을 기다립니다. [방식별 조건과 회선 복구](docs/GUIDE.md#무선-재시작-시험과-회선-복구)
+
+**통계 → SA 이탈과 복귀**에서 자연 복귀 추정과 데이터 재연결·무선 재시작·비행기 모드 해제 뒤의 SA 관측을 나눠 봅니다. 앱은 비행기 모드를 직접 바꾸지 않습니다. [LTE에 머무는 원인과 비교 실험](docs/NETWORK.md)
 
 <p align="center">
   <img src="docs/screens/lte.png" width="31%" alt="LTE B42에 머문 시간과 재연결 버튼">
   <img src="docs/screens/band-history.png" width="31%" alt="B42에서 n41로 변경된 시각과 회선별 이력">
-  <img src="docs/screens/settings.png" width="31%" alt="밴드 기록과 VPN 재연결 허용 옵션을 켠 예시">
+  <img src="docs/screens/settings.png" width="31%" alt="재연결 방식과 무선 재시작 시험, VPN 보호 설정">
 </p>
 
 ## 기록과 개인정보

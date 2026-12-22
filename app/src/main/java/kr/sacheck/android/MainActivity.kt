@@ -30,6 +30,7 @@ class MainActivity : Screen() {
     private lateinit var nav: LinearLayout
     private var showing = false
     var diagnosing = false
+    var repairing = false
     private var requested = 0
     private var lastQuery = 0L
     private var previousLink: LinkState? = null
@@ -41,6 +42,8 @@ class MainActivity : Screen() {
     var loading = true
     var timer: TextView? = null
     var countdown: TextView? = null
+    var observingTimer: TextView? = null
+    var cooldown: TextView? = null
     val live get() = MonitorService.live
 
     private val listener = Shizuku.OnRequestPermissionResultListener { code, answer ->
@@ -155,6 +158,8 @@ class MainActivity : Screen() {
         previousLink = shizukuState()
         timer = null
         countdown = null
+        observingTimer = null
+        cooldown = null
         body.removeAllViews()
         val side = maxOf(pad, (widthDp - 980) / 2)
         body.setPadding(side.dp, 12.dp, side.dp, 24.dp)
@@ -211,8 +216,16 @@ class MainActivity : Screen() {
             else -> "상태 확인 중"
         }
         s.countdownEnd?.let {
-            countdown?.text = getString(R.string.countdown, ((it - now + 999) / 1000).coerceAtLeast(0))
+            val seconds = ((it - now + 999) / 1000).coerceAtLeast(0)
+            countdown?.text = getString(R.string.countdown, seconds, s.step?.label.orEmpty())
         }
+        s.observationEnd?.let {
+            val seconds = ((it - now + 999) / 1000).coerceAtLeast(0)
+            val label = if (s.waitingSecond) "2단계 판단까지" else "SA 확인 종료까지"
+            observingTimer?.text = getString(R.string.observation_remaining, label, seconds)
+        }
+        cooldown?.text = prefs.limit().blocked(System.currentTimeMillis(), true)
+            ?: "자동 재연결 조건을 확인하고 있어요."
     }
 
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
@@ -225,11 +238,14 @@ class MainActivity : Screen() {
         runCatching { startActivity(intent) }.onFailure { toast("이 기기에서는 해당 설정을 열 수 없어요.") }
     }
 
-    fun command(action: String, target: Int = -1, route: Route? = null) {
+    fun command(action: String, target: Int = -1, route: Route? = null, step: Step? = null,
+                sims: String? = null) {
         if (!live.running) return
         runCatching {
             startService(Intent(this, MonitorService::class.java).setAction(action)
                 .putExtra(MonitorService.TARGET, target)
+                .putExtra(MonitorService.STEP, step?.name)
+                .putExtra(MonitorService.SIMS, sims)
                 .putExtra(MonitorService.ROUTE, route?.name))
         }.onFailure { toast("감지 서비스를 확인하세요.") }
         main.postDelayed({ render() }, 250)
@@ -327,13 +343,18 @@ class MainActivity : Screen() {
         command(MonitorService.STOP)
     }
 
-    fun reconnect() {
+    fun reconnect(step: Step = prefs.method(live.reading.line.id).first) {
         val reading = live.reading
+        if (!live.running || reading.line.id < 0) { toast("먼저 실시간 감지를 시작하고 데이터 SIM을 확인하세요."); return }
         if (shizukuState() != LinkState.READY) {
-            dialog("선택 기능 · Shizuku", "권한을 연결하면 앱에서 데이터를 껐다 켤 수 있어요. 기본 기능인 데이터 설정 바로가기도 사용할 수 있습니다.", "연결 설정") { go(2) }
+            dialog("선택 기능 · Shizuku", "데이터 재연결과 무선 재시작에는 Shizuku 권한이 필요해요. 데이터 설정 바로가기는 권한 없이 쓸 수 있어요.", "연결 설정") { go(2) }
             return
         }
-        if (live.cycling) { toast("재연결 중이에요."); return }
+        if (live.cycling || repairing || diagnosing) { toast("이전 작업이 끝난 뒤 다시 시도하세요."); return }
+        if (live.countdownEnd != null) { toast("재연결 예고 중이에요. 먼저 건너뛰기를 눌러 주세요."); return }
+        if (prefs.pendingRestore >= 0) { verifyRestore(); return }
+        if (live.observing) { toast("이전 재연결 결과를 확인하고 있어요."); return }
+        if (!reading.mode.fallback) { toast("LTE 또는 NSA일 때만 재연결할 수 있어요."); return }
         if (reading.route.canOptIn && !prefs.allowVpn) {
             dialog("VPN 사용 중 재연결이 꺼져 있어요",
                 "설정에서 ‘VPN 사용 중 재연결 허용’을 켜고 다시 시도하세요. VPN을 끌 필요는 없어요.",
@@ -341,16 +362,21 @@ class MainActivity : Screen() {
             return
         }
         reading.manualBlock?.let { toast(it); return }
-        if (prefs.pendingRestore >= 0) { verifyRestore(); return }
         prefs.limit().blocked(System.currentTimeMillis(), false)?.let { toast(it); return }
         val vpn = when (reading.route) {
             Route.VPN_UNKNOWN -> "VPN의 실제 연결 경로를 확인하지 못했어요. 모바일 데이터를 사용 중인지 먼저 확인하세요. VPN도 잠시 끊길 수 있어요.\n\n"
             Route.VPN_MOBILE -> "VPN 연결도 잠시 끊길 수 있어요. VPN 설정은 변경하지 않습니다.\n\n"
             else -> ""
         }
+        if (step.radio) {
+            confirmRadio(reading, vpn)
+            return
+        }
+        val next = if (prefs.method(reading.line.id) == ReconnectMode.STAGED)
+            "\n\n수동 시도에서는 90초 뒤에도 NSA·LTE일 때 2단계 버튼을 보여 드려요." else ""
         dialog("데이터를 다시 연결할까요?",
-            "$vpn${reading.line.label}의 모바일 데이터를 잠시 껐다 켭니다. 다운로드, 게임, 핫스팟 연결이 끊길 수 있어요. SA 복귀는 기기와 통신망에 따라 달라집니다.", "재연결") {
-            command(MonitorService.MANUAL, reading.line.id, reading.route)
+            "$vpn${reading.line.label}의 모바일 데이터를 잠시 껐다 켭니다. 다운로드, 게임, 핫스팟 연결이 끊길 수 있어요. SA 복귀는 기기와 통신망에 따라 달라집니다.$next", "재연결") {
+            command(MonitorService.MANUAL, reading.line.id, reading.route, Step.DATA)
         }
     }
 

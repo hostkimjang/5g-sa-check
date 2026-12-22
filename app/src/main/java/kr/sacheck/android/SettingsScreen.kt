@@ -37,12 +37,35 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     }
 
     val automatic = right.card(if (wide) 0 else 14)
-    automatic.label("데이터 재연결", 18, ink, 700)
+    val mode = prefs.method(r.line.id)
+    val plan = if (r.line.id >= 0) simPlan(r.line.id) else null
+    val tested = prefs.tested(plan)
+    automatic.label("재연결", 18, ink, 700)
     automatic.setting("Shizuku", "재연결할 때만 필요한 선택 기능입니다.", value = link.label) {
         linkShizuku()
     }
     automatic.setting("재연결 진단", if (diagnosing) "회선을 확인하고 있어요…" else "데이터를 끄지 않고 권한과 회선을 확인해요.") {
         diagnoseConnection()
+    }
+    automatic.setting("재연결 방식", if (r.line.id >= 0) r.line.label else "감지를 켜고 회선을 선택해요.",
+        value = mode.label) { chooseMethod() }
+    if (prefs.pendingRestore >= 0 && !live.cycling) {
+        automatic.setting(if (prefs.radioPending) "회선 복구 확인 필요" else "데이터 켜짐 확인 필요",
+            if (repairing) "무선 전원과 재등록을 확인하고 있어요." else "확인할 때까지 재연결을 보류합니다.",
+            tint = danger) { verifyRestore() }
+    }
+    automatic.setting("무선 재시작 시험",
+        when {
+            live.cycling -> "재연결이 끝난 뒤 확인해 주세요."
+            tested -> "망 재등록을 확인했어요. 자동 허용 전 전화 수신도 확인하세요."
+            else -> "LTE·NSA에서 이 SIM의 전화·문자·데이터가 잠시 끊겨요."
+        }, value = if (tested) "확인됨" else "수동") { reconnect(Step.RADIO) }
+    if (mode != ReconnectMode.DATA || tested) {
+        automatic.label(when {
+            plan == null -> "SIM 구성을 확인할 수 없어 무선 재시작을 보류해요."
+            plan.peers.isEmpty() -> "활성 SIM 한 개를 확인했어요. SIM 구성이 바뀌면 다시 시험하세요."
+            else -> "보조 SIM 보호 켜짐 · 다른 SIM의 등록 상태를 함께 확인해요. 수신 유지는 보장되지 않아요."
+        }, 13, muted, top = 6)
     }
     automatic.setting("VPN 사용 중 재연결 허용",
         "모바일 데이터에 연결된 VPN에서 허용해요. Wi-Fi에서는 계속 보류합니다.", prefs.allowVpn) {
@@ -50,17 +73,24 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
             prefs.allowVpn = false
             changed()
         } else dialog("VPN 사용 중에도 허용할까요?",
-            "모바일 데이터를 껐다 켤 때 VPN 연결도 잠시 끊길 수 있습니다. VPN 설정은 바꾸지 않아요.\n\n자동 재연결을 켠 회선에도 적용합니다. VPN 아래 연결 경로를 알 수 없으면 수동 확인만 가능해요. Wi-Fi·통화·로밍 중에는 시도하지 않습니다.", "허용") {
+            "재연결 중에는 VPN도 잠시 끊길 수 있습니다. VPN 설정은 바꾸지 않아요.\n\n자동 재연결을 켠 회선에도 적용합니다. VPN 아래 연결 경로를 알 수 없으면 수동 확인만 가능해요. Wi-Fi·통화·로밍 중에는 시도하지 않습니다.", "허용") {
             prefs.allowVpn = true
             changed()
         }
     }
     automatic.divider(0)
     val enabled = prefs.autoId >= 0
-    automatic.setting("자동 재연결", if (enabled) "허용 회선  ${prefs.autoLabel}" else
-        "SA에서 이탈한 뒤 데이터를 한 번 껐다 켜요.", enabled) {
+    automatic.setting("자동 재연결", when {
+        enabled && r.line.id == prefs.autoId && mode != ReconnectMode.DATA && !prefs.radioAllowed(plan) ->
+            "SIM 구성이 달라 보류 중이에요. 껐다가 시험 후 다시 허용하세요."
+        enabled -> "허용 회선  ${prefs.autoLabel}"
+        mode == ReconnectMode.STAGED -> "데이터 재연결 90초 뒤에도 LTE·NSA면 무선 재시작을 예고해요."
+        mode == ReconnectMode.RADIO -> "SA에서 이탈한 뒤 무선 전원을 재시작해요."
+        else -> "SA에서 이탈한 뒤 데이터를 한 번 껐다 켜요."
+    }, enabled) {
         when {
             enabled -> { prefs.setAuto(Line.NONE); changed() }
+            live.cycling || repairing -> toast("재연결이 끝난 뒤 확인하세요.")
             !live.running || r.line.id < 0 -> toast("실시간 감지를 켜고 데이터 SIM을 확인하세요.")
             prefs.pendingRestore >= 0 -> verifyRestore()
             link != LinkState.READY -> dialog("Shizuku 연결이 필요해요",
@@ -73,14 +103,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
             }
             SubscriptionManager.getDefaultDataSubscriptionId() != r.line.id ->
                 toast("기본 SIM과 실제 데이터 SIM이 같을 때만 설정할 수 있어요.")
-            else -> dialog("${r.line.label}에서 자동 재연결",
-                "SA를 벗어나 NSA·LTE가 ${prefs.waitMinutes}분 이상 지속되면 15초 전에 알리고 데이터를 껐다 켭니다.\n\n게임, 다운로드, 핫스팟 연결이 끊길 수 있습니다. 진행 중인 작업이 중요할 때는 꺼 두세요. SA 복귀는 보장되지 않습니다.\n\n이탈당 한 번, 30분 간격으로 하루 최대 3회 시도합니다. 통화 중이거나 데이터 SIM이 달라지면 시도하지 않습니다.",
-                "이 회선만 허용") {
-                if (live.reading.line.id == r.line.id && shizukuState() == LinkState.READY) {
-                    prefs.setAuto(r.line)
-                    changed()
-                } else toast("회선이나 권한이 바뀌었어요. 다시 확인하세요.")
-            }
+            else -> autoConsent(r)
         }
     }
     if (enabled) {
@@ -96,9 +119,6 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
         }
     }
     automatic.label("기본 데이터 SIM과 실제 회선이 같을 때만 시도합니다. Wi-Fi, 통화, 로밍 중에는 보류해요. 15초 전 알림에서 취소할 수 있어요.", 13, muted, top = 8)
-    if (prefs.pendingRestore >= 0) {
-        automatic.setting("데이터 켜짐 확인 필요", "확인할 때까지 재연결을 보류합니다.", tint = danger) { verifyRestore() }
-    }
     val bands = left.card()
     bands.label("주파수 밴드", 17, ink, 700)
     bands.setting("밴드 기록", "LTE와 5G의 밴드 번호, 변경 시각을 기록해요. 정확한 위치 권한이 필요합니다.", prefs.bands) { toggleBands() }

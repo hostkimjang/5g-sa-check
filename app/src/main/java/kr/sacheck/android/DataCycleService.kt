@@ -18,9 +18,53 @@ class DataCycleService(private val app: Context) : IDataCycle.Stub() {
 
     init {
         Thread({
-            SystemClock.sleep(45_000)
+            SystemClock.sleep(120_000)
             destroy()
         }, "cycle-expiry").start()
+    }
+
+    @Synchronized
+    override fun inspectRadio(subscriptionId: Int, slots: IntArray): Int =
+        withRadio(SimPlan.decode(subscriptionId, slots)) {
+            if (it.inspect()) CycleResult.OK else CycleResult.RADIO_BLOCKED
+        }
+
+    @Synchronized
+    override fun restartRadio(subscriptionId: Int, slots: IntArray, guard: IRadioGuard): Int =
+        withRadio(SimPlan.decode(subscriptionId, slots), guard) { radio ->
+            val result = restartRadio(radio)
+            if (result == CycleResult.OK && !runCatching { radio.intact() }.getOrDefault(false))
+                CycleResult.PEER_CHANGED else result
+        }
+
+    @Synchronized
+    override fun restoreRadio(subscriptionId: Int, slot: Int): Int =
+        withRadio(SimPlan.create(subscriptionId, listOf(SimSlot(subscriptionId, slot)))) {
+            if (restoreRadio(it)) CycleResult.OK else CycleResult.VERIFY_RADIO
+        }
+
+    private fun withRadio(plan: SimPlan?, guard: IRadioGuard? = null,
+                          action: (SubscriptionRadio) -> Int): Int {
+        if (plan == null || used || Binder.getCallingUid() != app.applicationInfo.uid)
+            return CycleResult.RADIO_BLOCKED
+        used = true
+        val token = Binder.clearCallingIdentity()
+        try {
+            val radio = try {
+                initializePhoneServices()
+                val context = if (Process.myUid() == 2000) app.createPackageContext("com.android.shell", 0) else app
+                SubscriptionRadio(context, plan, guard)
+            } catch (_: Exception) {
+                return CycleResult.RADIO_UNSUPPORTED
+            }
+            return try {
+                action(radio)
+            } catch (_: Exception) {
+                if (guard != null) CycleResult.VERIFY_RADIO else CycleResult.RADIO_UNSUPPORTED
+            }
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
     }
 
     /** A separate read-only request. Never change data for a diagnostic. */

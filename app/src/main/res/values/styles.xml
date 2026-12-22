@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">5G SA 체크</string>
-    <string name="countdown">%1$d초 뒤 재연결</string>
+    <string name="countdown">%1$d초 뒤 %2$s</string>
+    <string name="observation_remaining">%1$s %2$d초</string>
     <color name="brand_dark">#102C32</color>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#F3F6F7</item>

@@ -126,13 +126,18 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
         pair("최장 NSA·LTE 지속 시간", if (s.longestLow > 0) formatDuration(s.longestLow) else "—")
         recovery.divider(16)
         pair("앱 재연결 시도", "자동 ${s.auto}회  ·  수동 ${s.manual}회")
+        pair("데이터 재연결 / 무선 재시작", "${s.auto + s.manual - s.radioAttempts}회 / ${s.radioAttempts}회")
+        recovery.divider(16)
+        pair("자연 복귀 추정", "${s.unassisted}회")
         pair("데이터 재연결 후 90초 내 SA", "${s.recovered}회")
+        pair("무선 재시작 후 90초 내 SA", "${s.afterRadio}회")
         if (s.interrupted > 0) pair("비행기 모드로 확인 중단", "${s.interrupted}회")
-        if (s.afterAirplane > 0) pair("비행기 모드 해제 후 90초 내 SA", "${s.afterAirplane}회")
+        pair("비행기 모드 해제 후 90초 내 SA", "${s.afterAirplane}회")
+        if (s.peerAlerts > 0) pair("보조 SIM·회선 구성 확인 필요", "${s.peerAlerts}회")
         if (s.failed + s.stayed + s.unverified > 0) {
             recovery.label("실행 실패 ${s.failed}회  ·  미복귀 ${s.stayed}회  ·  확인 불가 ${s.unverified}회", 13, muted, top = 10)
         }
-        recovery.label("비행기 모드를 켜면 데이터 재연결 결과 확인을 멈춰요. SA 관측 횟수에는 이동 중 자연 복귀도 포함될 수 있어요.", 13, muted, top = 14)
+        recovery.label("자연 복귀는 SA 이탈 후 앱 재연결이나 데이터 꺼짐, 비행기 모드가 기록되지 않은 경우예요. 1.2.0부터 집계해요. 조작 뒤 SA가 보여도 이동이나 자연 복귀의 영향일 수 있어요.", 13, muted, top = 14)
         if (s.recent.isNotEmpty()) history(right, s.recent, "최근 기록")
     }
 }

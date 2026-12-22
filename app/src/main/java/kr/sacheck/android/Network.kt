@@ -73,7 +73,8 @@ data class Reading(
 
 enum class EventType {
     MODE, LOSS, BACK, AUTO, MANUAL, TOGGLED, FAILED, RECOVERED, STILL_LOW, UNVERIFIED, SKIPPED, BAND_CHANGE,
-    INTERRUPTED, AIRPLANE_SA
+    INTERRUPTED, AIRPLANE_SA, RADIO_TOGGLED, RADIO_SA, RADIO_STILL_LOW, RADIO_UNVERIFIED,
+    RADIO_INTERRUPTED, RADIO_RESTORED, RADIO_PEER_LOSS, FOLLOW_UP_CANCELLED
 }
 
 data class Event(
@@ -109,9 +110,13 @@ class FallbackTracker {
     private var lostAt: Long? = null
     private var pendingAt: Long? = null
     private var pendingKind = ""
+    private var pendingRadio = false
+    private var assisted = false
     private var flightLine = -1
     private var flightEnded: Long? = null
     var flightCount = 0
+        private set
+    var saCount = 0
         private set
 
     fun observe(r: Reading, now: Long): List<Event> {
@@ -122,7 +127,10 @@ class FallbackTracker {
             flightCount++
             flightLine = if (line >= 0) line else r.line.id
             flightEnded = null
-            pendingAt?.let { events.add(Event(EventType.INTERRUPTED, r.mode, now - it, pendingKind)) }
+            pendingAt?.let {
+                events.add(Event(if (pendingRadio) EventType.RADIO_INTERRUPTED else EventType.INTERRUPTED,
+                    r.mode, now - it, pendingKind))
+            }
             pendingAt = null
         }
         if (r.mode != Mode.AIRPLANE && mode == Mode.AIRPLANE && flightLine >= 0) {
@@ -143,11 +151,13 @@ class FallbackTracker {
         if (changeLine || mode != r.mode) {
             mode = r.mode
             modeSince = now
+            if (mode == Mode.SA) saCount++
             if (line >= 0) events.add(Event(EventType.MODE, mode))
         }
         if (!mode.counts) {
             if (gap == null) gap = now
             safeSince = null
+            if (mode == Mode.OFF || mode == Mode.AIRPLANE) assisted = true
         }
         // Bridge brief radio resets, including our own data cycle. Never continue a timer
         // across a long period without a reading, a SIM change or a monitoring stop.
@@ -171,7 +181,10 @@ class FallbackTracker {
                 safeRoute = r.route
             } else {
                 if (mode == Mode.SA) {
-                    lostAt?.let { events.add(Event(EventType.BACK, mode, now - it)) }
+                    lostAt?.let {
+                        events.add(Event(EventType.BACK, mode, now - it,
+                            if (!assisted && pendingAt == null && flightEnded == null) UNASSISTED else ""))
+                    }
                 }
                 resetEpisode()
             }
@@ -186,7 +199,12 @@ class FallbackTracker {
                 else -> null
             }
             if (type != null) {
-                events.add(Event(type, mode, age, pendingKind))
+                val outcome = if (!pendingRadio) type else when (type) {
+                    EventType.RECOVERED -> EventType.RADIO_SA
+                    EventType.STILL_LOW -> EventType.RADIO_STILL_LOW
+                    else -> EventType.RADIO_UNVERIFIED
+                }
+                events.add(Event(outcome, mode, age, pendingKind))
                 pendingAt = null
             }
         }
@@ -206,6 +224,7 @@ class FallbackTracker {
         safeSince = null
         lostAt = null
         leftSa = false
+        assisted = false
         dismissed = false
         notified = false
     }
@@ -221,22 +240,39 @@ class FallbackTracker {
             pendingAt == null && safeSince?.let { now - it >= wait } == true
 
     fun skip() { dismissed = true }
-    fun awaitResult(now: Long, automatic: Boolean = false) {
+    fun startingAttempt() {
+        skip()
+        assisted = true
+        flightEnded = null
+    }
+    fun awaitResult(now: Long, automatic: Boolean = false, radio: Boolean = false) {
         flightEnded = null
         pendingAt = now
+        assisted = true
+        pendingRadio = radio
         pendingKind = if (automatic) "자동" else "수동"
     }
     fun remainingObservation(now: Long): Long? = pendingAt?.let { it + OBSERVE_AFTER - now }
 }
 
+const val UNASSISTED = "no_action"
+
 /** Wall times survive process restarts. A backward clock change mustn't create extra attempts. */
 data class Limit(val lastTry: Long, val attemptsToday: Int) {
-    fun blocked(nowWall: Long, automatic: Boolean): String? {
+    fun remaining(nowWall: Long, automatic: Boolean): Long {
+        if (lastTry <= 0) return 0
         val delay = if (automatic) AUTO_COOLDOWN else MINUTE
+        return (delay - (nowWall - lastTry)).coerceAtLeast(0)
+    }
+
+    fun blocked(nowWall: Long, automatic: Boolean): String? {
+        val left = remaining(nowWall, automatic)
         return when {
-            lastTry > 0 && nowWall - lastTry < delay ->
-                if (automatic) "재연결 후 30분 동안 쉬고 있어요." else "1분 뒤 다시 시도해 주세요."
             automatic && attemptsToday >= DAILY_CAP -> "오늘 자동 재연결 3회를 모두 사용했어요."
+            left > 0 -> {
+                val wait = formatDuration(left + 999)
+                if (automatic) "자동 재연결 대기 · $wait 남음" else "$wait 뒤 다시 시도해 주세요."
+            }
             else -> null
         }
     }

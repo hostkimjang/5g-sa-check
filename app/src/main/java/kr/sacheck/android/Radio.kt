@@ -59,6 +59,14 @@ private fun TelephonyDisplayInfo?.badge(): Badge {
 fun Context.managerFor(id: Int): TelephonyManager =
     requireNotNull(getSystemService(TelephonyManager::class.java)).createForSubscriptionId(id)
 
+@SuppressLint("MissingPermission")
+fun Context.simPlan(id: Int): SimPlan? = runCatching {
+    val sims = requireNotNull(getSystemService(SubscriptionManager::class.java))
+    SimPlan.create(id, sims.completeActiveSubscriptionInfoList.map {
+        SimSlot(it.subscriptionId, it.simSlotIndex)
+    })
+}.getOrNull()
+
 /** Run once during monitoring and again just before changing the user data setting. */
 @SuppressLint("MissingPermission")
 fun Context.guard(tm: TelephonyManager, route: Route): Guard {

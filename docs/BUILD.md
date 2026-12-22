@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [공개 APK](https://github.com/hostkimjang/5g-sa-check/releases/latest)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.2.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.2.0)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-[릴리스](https://github.com/hostkimjang/5g-sa-check/releases/latest)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.2.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.1.1.apk'
+$apk = '.\5G-SA-Check-1.2.0.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -61,6 +61,13 @@ adb -e shell am instrument -w -e previewNsa true kr.sacheck.android.test/android
 ```
 
 `previewNsa`는 테스트 APK에서 제공하는 모의 입력입니다. NSA 알림을 잠시 띄운 다음 지우며 통계에 쓰지 않습니다. Android 12에서는 알림 권한 부여 명령을 생략합니다. VPN 테스트는 `NetworkRequest`의 전송 유형 조합으로 분기 조건을 확인합니다. 실제 VPN 터널이나 망 설정을 만들지 않습니다.
+
+## v1.2.0 시험판 확인 범위
+
+- 단위 테스트 57개와 Android 16(API 36) 기기 테스트 10개를 통과했습니다. 회선 ID와 슬롯이 다른 경우, 구성이 바뀐 경우, 보조 회선 등록 이상, 무선 전원 꺼짐 지연, 복구 재시도와 잠금, 2단계 조건, 통계 분리, 알림 취소 동작을 확인했습니다. 듀얼 SIM 관련 분기는 모의 입력으로 검사했습니다.
+- Local과 Release Lint는 각각 오류 0개, 경고 6개입니다. 비공개 API 접근 5개(기존 전화 서비스 초기화 2개, 회선별 무선 제어 3개), 전화 기능 필수 지정 1개입니다. 비공개 API를 제조사가 제한할 수 있습니다.
+- [단일 SIM 시험 환경](NETWORK.md#android-16-에뮬레이터-비교-실험)에서 Shizuku를 연결하고 실제 앱의 진단, 수동 시험 전 자동 허용 제한, 무선 재시작, 망 재등록과 통계 표시를 확인했습니다. 자동 단계별 재연결은 30분 제한, 각 15초 예고, 90초 관측을 생략하지 않고 실행했습니다. 이 과정에서 데이터 재연결 후 LTE 유지와 무선 재시작 후 SA 등록을 확인했습니다.
+- 폴드7 및 One UI 9, 국내 통신사망, 보조 SIM 통화·문자 수신, 실제 VPN 터널, 통신사 전산망의 등록 해제는 검증하지 않았습니다. 수동 시험으로 회선과 수신 상태를 먼저 확인하세요.
 
 ## v1.1.1 확인 범위
 

@@ -44,6 +44,10 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
     var auto = 0
     var manual = 0
     var recovered = 0
+    var unassisted = 0
+    var radioAttempts = 0
+    var afterRadio = 0
+    var peerAlerts = 0
     var interrupted = 0
     var afterAirplane = 0
     var failed = 0
@@ -114,18 +118,26 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
                 if (bandHistory.size < 40) bandHistory.add(r)
             }
             EventType.LOSS -> losses++
-            EventType.BACK -> { returns++; returnMs += r.event.duration }
-            EventType.MANUAL -> manual++
-            EventType.AUTO -> auto++
+            EventType.BACK -> {
+                returns++
+                returnMs += r.event.duration
+                if (r.event.note == UNASSISTED) unassisted++
+            }
+            EventType.MANUAL, EventType.AUTO -> {
+                if (r.event.type == EventType.AUTO) auto++ else manual++
+                if (r.event.note == Step.RADIO.name || r.event.note == Step.SECOND.name) radioAttempts++
+            }
             EventType.FAILED -> failed++
             EventType.RECOVERED -> recovered++
-            EventType.INTERRUPTED -> interrupted++
+            EventType.INTERRUPTED, EventType.RADIO_INTERRUPTED -> interrupted++
+            EventType.RADIO_SA -> afterRadio++
+            EventType.RADIO_PEER_LOSS -> { peerAlerts++; failed++ }
             EventType.AIRPLANE_SA -> {
                 afterAirplane++
                 if (r.event.duration < 0) interrupted++ // reclassified v1.1.0 result
             }
-            EventType.STILL_LOW -> stayed++
-            EventType.UNVERIFIED -> unverified++
+            EventType.STILL_LOW, EventType.RADIO_STILL_LOW -> stayed++
+            EventType.UNVERIFIED, EventType.RADIO_UNVERIFIED -> unverified++
             else -> Unit
         }
     }
@@ -146,9 +158,12 @@ fun Event.description(): String = when (type) {
         else -> mode.label
     }
     EventType.LOSS -> "SA 이탈"
-    EventType.BACK -> "SA 복귀 · ${formatDuration(duration)} 소요"
-    EventType.AUTO -> "자동 재연결 시도"
-    EventType.MANUAL -> "수동 재연결 시도"
+    EventType.BACK -> (if (note == UNASSISTED) "자연 복귀 추정" else "SA 복귀") + " · ${formatDuration(duration)} 소요"
+    EventType.AUTO, EventType.MANUAL -> {
+        val origin = if (type == EventType.AUTO) "자동" else "수동"
+        val method = Step.entries.firstOrNull { it.name == note }?.label ?: "데이터 재연결"
+        "$origin $method 시도"
+    }
     EventType.TOGGLED -> "데이터 다시 켬 · SA 확인 시작"
     EventType.FAILED -> "재연결 실패 · $note"
     EventType.RECOVERED -> "${note.ifBlank { "데이터" }} 재연결 뒤 SA 관측 · ${observationDelay(duration)}"
@@ -158,6 +173,15 @@ fun Event.description(): String = when (type) {
         if (duration < 0) "" else " · ${observationDelay(duration)}"
     EventType.UNVERIFIED -> "재연결 결과 확인 불가"
     EventType.SKIPPED -> "재연결 건너뜀"
+    EventType.RADIO_TOGGLED -> "무선 재시작 · 망 재등록 확인 · ${observationDelay(duration)}"
+    EventType.RADIO_SA -> if (duration < 1000) "$note 무선 재시작 · 망 재등록 직후 SA 확인"
+        else "$note 무선 재시작 · 재등록 ${formatDuration(duration)} 뒤 SA 확인"
+    EventType.RADIO_STILL_LOW -> "$note 무선 재시작 · 재등록 90초 뒤에도 ${mode.mark}"
+    EventType.RADIO_UNVERIFIED -> "무선 재시작 뒤 SA 확인 불가"
+    EventType.RADIO_INTERRUPTED -> "비행기 모드로 무선 재시작 결과 확인 중단"
+    EventType.RADIO_RESTORED -> "원래 회선의 무선 전원과 등록 확인"
+    EventType.RADIO_PEER_LOSS -> "회선 구성 또는 보조 SIM 등록 변동 · 자동 재연결 중지"
+    EventType.FOLLOW_UP_CANCELLED -> "조건이 바뀌어 2단계 무선 재시작 취소"
 }
 
 private fun observationDelay(ms: Long) = if (ms < 1000) "1초 미만" else formatDuration(ms)

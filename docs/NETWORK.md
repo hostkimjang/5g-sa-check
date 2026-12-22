@@ -16,7 +16,7 @@
 
 ## 데이터 재연결과 비행기 모드가 다른 이유
 
-앱은 Shizuku를 통해 **해당 SIM의 사용자 데이터 설정**을 껐다 켭니다. [안드로이드 데이터 연결 제어 API](https://developer.android.com/reference/android/telephony/TelephonyManager#setDataEnabledForReason(int,%20boolean))는 사용자의 데이터 연결을 제어합니다. 이 조작만으로 휴대전화가 LTE 등록을 해제하거나 다른 셀에 등록하도록 강제할 수 없습니다.
+기본 방식인 **데이터 재연결**은 Shizuku를 통해 해당 SIM의 사용자 데이터 설정을 껐다 켭니다. [안드로이드 데이터 연결 제어 API](https://developer.android.com/reference/android/telephony/TelephonyManager#setDataEnabledForReason(int,%20boolean))는 사용자의 데이터 연결을 제어합니다. 이 조작만으로 휴대전화가 LTE 등록을 해제하거나 다른 셀에 등록하도록 강제할 수 없습니다.
 
 비행기 모드는 [셀룰러 무선 기능의 상태](https://developer.android.com/reference/android/provider/Settings.Global#AIRPLANE_MODE_RADIOS)까지 바꿀 수 있습니다. 해제한 뒤 단말이 망을 다시 선택하는 과정에서 NR을 선택할 기회가 생깁니다. NR의 셀 선택 절차에는 [저장된 정보를 이용하는 방법과 초기 선택](https://www.etsi.org/deliver/etsi_ts/138300_138399/138304/18.05.00_60/ts_138304v180500p.pdf#page=21)이 모두 있습니다. 매번 저장 정보가 지워지거나 SA가 우선 선택된다고 단정할 수 없습니다.
 
@@ -25,6 +25,17 @@
 - **LTE 연결 중**에는 다른 무선 방식으로 핸드오버할 때 망이 전환 준비와 실행을 제어합니다. `RRC CONNECTED` 상태가 이어질 때에는 유휴 상태의 재선택 규칙만으로 설명하기 어렵습니다. [3GPP TS 36.300 10.2.2절](https://www.etsi.org/deliver/etsi_ts/136300_136399/136300/18.02.00_60/ts_136300v180200p.pdf#page=171)
 - **LTE 유휴 상태**에서는 NR 주파수의 재선택 우선순위, 신호 품질·세기 조건과 조건이 유지된 시간 등이 영향을 줍니다. LTE의 SIB24에는 NR 재선택 관련 정보가 담길 수 있습니다. [3GPP TS 36.304 5.2.4절](https://www.etsi.org/deliver/etsi_ts/136300_136399/136304/17.06.00_60/ts_136304v170600p.pdf#page=32) · [SIB24 구성 예](https://www.etsi.org/deliver/etsi_ts/136500_136599/136508/18.04.00_60/ts_136508v180400p.pdf#page=199)
 - **망 등록 확인**에는 SA 표시가 나온 시각과 등록이 완료된 시각을 구분합니다. [3GPP TS 24.501](https://www.etsi.org/deliver/etsi_ts/124500_124599/124501/17.13.00_60/ts_124501v171300p.pdf#page=131)은 등록 요청을 시작한 상태와 이미 등록한 상태를 구분합니다. 앱은 모뎀의 5GMM 메시지나 사업자의 셀별 정책을 읽지 않습니다.
+
+## 비행기 모드를 쓰지 않고 데이터 SIM을 다시 등록하는 방법
+
+v1.2.0의 **무선 재시작**은 [Shizuku UserService](https://github.com/RikkaApps/Shizuku-API)를 통해 안드로이드 전화 서비스에 특정 회선의 무선 전원을 껐다 켜도록 요청합니다. [AOSP Android 17의 해당 구현](https://android.googlesource.com/platform/packages/services/Telephony/+/refs/heads/android17-release/src/com/android/phone/PhoneInterfaceManager.java#2923)은 `setRadioForSubscriber`에 넘긴 회선 ID로 전화 객체를 선택합니다. [전원 상태 조회](https://android.googlesource.com/platform/packages/services/Telephony/+/refs/heads/android17-release/src/com/android/phone/PhoneInterfaceManager.java#9331)는 회선 ID 대신 논리 슬롯 번호를 받습니다. 앱은 두 값을 구분합니다.
+
+이 기능은 비공개 인터페이스에 의존합니다. 제조사나 OS 버전에 따라 호출이 거부되거나 보조 SIM의 수신도 끊길 수 있습니다. 앱은 [여러 전화 객체의 전원을 함께 바꾸는 경로](https://android.googlesource.com/platform/packages/services/Telephony/+/refs/heads/android17-release/src/com/android/phone/PhoneInterfaceManager.java#3042)를 쓰지 않습니다. 회선별 제어가 막혀도 비행기 모드, 전체 모뎀 재시작, SIM 비활성화, 밴드 고정으로 대체하지 않습니다.
+
+1. **실행 전**에는 기본 데이터 SIM과 실제 데이터 SIM이 일치해야 합니다. [활성 회선 목록](https://developer.android.com/reference/android/telephony/SubscriptionManager#getCompleteActiveSubscriptionInfoList())에서 회선과 슬롯 조합을 확인합니다. 대상 회선의 데이터 등록과 각 보조 회선의 셀룰러 등록, 통화 상태, 비행기 모드와 인터넷 경로를 확인합니다. 전원을 끄기 직전에도 앱에서 조건을 다시 읽습니다.
+2. **꺼짐 확인**에는 최대 20초를 둡니다. 무선 전원이 꺼지고 [서비스 상태](https://developer.android.com/reference/android/telephony/ServiceState#STATE_POWER_OFF)가 전원 꺼짐이며 셀룰러 패킷 등록이 사라져야 합니다. 정상이라면 약 1.3초 더 기다립니다. 보조 회선의 등록에 이상이 감지되면 즉시 원래 회선의 전원을 켜도록 요청하고 지연된 꺼짐도 확인합니다.
+3. **복구**는 처음 선택한 회선과 슬롯만 대상으로 전원 켜기를 최대 3번 시도합니다. 비행기 모드가 켜지거나 슬롯이 바뀌면 전원을 제어하지 않습니다. 원래 회선의 전원 켜짐, 패킷 등록, 데이터 활성화와 연결을 확인합니다. 결과가 불확실하면 후속 시도를 막고 [회선 복구 안내](GUIDE.md#무선-재시작-시험과-회선-복구)를 표시합니다.
+4. **SA 관측**은 재등록 확인 후 최대 90초입니다. LTE로 재등록된 경우도 구분해서 표시합니다. 기기가 보고하는 상태만 확인할 수 있어 통신사 코어망의 실제 가입자 등록 해제 메시지나 다른 SIM의 모든 순간적인 수신 중단을 확인할 수는 없습니다.
 
 ## Android 16 에뮬레이터 비교 실험
 
@@ -40,12 +51,29 @@ LTE로 고정한 전용 시험 단말에서 **데이터 연결**, **셀룰러 �
 
 다른 실험에서 데이터를 끈 뒤 1·5·15·30초에 확인했을 때 모두 LTE 등록이 유지됐습니다. **연결을 끊는 시간을 늘리는 것과 무선 전원을 바꾸는 것은 다른 동작**입니다. [안드로이드 연결 상태 값](https://developer.android.com/reference/android/telephony/TelephonyManager#DATA_DISCONNECTED)과 [AOSP 무선 전원 값](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/telephony/java/android/telephony/TelephonyManager.java#11771)을 참고하세요.
 
+### v1.2.0의 단계별 재연결 시험
+
+Android 16 단일 SIM 에뮬레이터에서 LTE에 등록한 뒤 시험 모뎀에 NR을 다시 허용했습니다. 등록을 유지하는 동안 LTE에 머물고 무선 전원을 다시 켜면 NR을 선택하는 조건입니다. 앱에는 모뎀의 허용 망 유형을 변경하는 기능이 없습니다.
+
+수동 무선 재시작 시험으로 망 재등록을 확인한 뒤 **단계별 재연결**, **자동 재연결**, **처음부터 NSA·LTE여도 시도**를 켰습니다. 수동 시험에 따른 30분 제한을 그대로 적용했습니다. 아래는 앱의 첫 예고부터 단말 상태를 관측한 시각입니다.
+
+| 첫 예고 이후 | 관측한 동작과 단말 상태 |
+| --- | --- |
+| 0초 | 데이터 재연결 예고. LTE 등록, 모바일 데이터 켜짐 |
+| 약 16초 | 모바일 데이터 꺼짐. 무선 전원은 켜져 있고 LTE 패킷 등록 유지 |
+| 약 18초 | 데이터 연결 복구. LTE에서 90초간 SA 관측 시작 |
+| 약 108초 | 여전히 LTE. 2단계 무선 재시작을 15초 전에 예고 |
+| 약 124초 | 무선 전원과 서비스 상태 모두 `POWER_OFF`, 패킷 등록 `UNKNOWN` |
+| 약 125~127초 | 무선 전원 켜짐 → 망 검색 → NR 등록 `HOME` → 데이터 연결 복구 |
+
+두 단계 내내 관측한 비행기 모드 값은 0이었습니다. 무선 재시작 중에는 모바일 데이터 설정도 켜져 있었습니다. 통계에 자동 시도 2회, 수동 시험 1회, 데이터 재연결 뒤 SA 0회, 무선 재시작 뒤 SA 2회가 기록됐습니다. 이 시험으로 실제 통신망의 재선택 확률이나 보조 SIM 수신 유지를 판단할 수 없습니다.
+
 ## 같은 장소에서 원인을 좁히는 방법
 
 통화나 핫스팟, 중요한 전송이 없는 상황에서만 비교하세요. 비행기 모드는 두 SIM 모두에 영향을 줄 수 있습니다. 앱이 자동으로 비행기 모드를 전환하지 않습니다.
 
 1. 같은 위치, 같은 기본 데이터 SIM, 같은 네트워크 설정에서 비교합니다. 수동으로 비교할 때는 앱의 자동 재연결을 꺼서 두 시도가 섞이지 않게 합니다.
-2. **그대로 대기**한 구간, **데이터만 재연결**한 구간, **직접 비행기 모드를 켰다 끈** 구간을 별개로 둡니다. 비슷한 LTE 상태가 다시 발생했을 때 각각 90초간 관찰합니다. 한 방법을 시험하는 도중 다른 방법을 적용했다면 첫 결과를 미확인으로 둡니다.
+2. **그대로 대기**, **데이터만 재연결**, **무선 재시작**, **직접 비행기 모드를 켰다 끄기**를 별개로 비교합니다. 비슷한 LTE 상태가 다시 발생했을 때 각각 90초간 관찰합니다. 한 방법을 시험하는 도중 다른 방법을 적용했다면 첫 결과를 미확인으로 둡니다.
 3. 조작 시각, 앱의 모드·경로·밴드, 가능한 경우 `RRC`와 `SCG` 상태, NR 밴드 유무, SA가 처음 관측된 시각과 90초 뒤 상태만 기록합니다. 유휴 상태 비교 중 속도 측정이나 반복 통신은 피합니다. VPN이 있다는 사실만으로 트래픽이 계속 발생한다고 판단하지 않습니다.
 4. 이동 여부를 분리합니다. 이동한 경우 망 선택 조건이 달라져 재연결의 영향을 판단하기 어렵습니다. 통신사 측의 실제 우선순위나 핸드오버 사유를 확정하려면 별도 망 진단이 필요합니다.
 

@@ -3,6 +3,7 @@ package kr.sacheck.android
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import java.time.LocalDate
 
 class Options(ctx: Context) {
@@ -30,13 +31,46 @@ class Options(ctx: Context) {
         set(value) = p.edit().putBoolean("initial", value).apply()
     val autoId: Int get() = p.getInt("auto", -1)
     val autoLabel: String get() = p.getString("label", "").orEmpty()
-    fun setAuto(line: Line) {
+    fun setAuto(line: Line, plan: SimPlan? = null) {
         p.edit().putInt("auto", line.id).putString("label", line.label)
+            .putString("auto_sims", plan?.key)
             .putBoolean("initial", false).apply()
     }
 
+    fun method(id: Int): ReconnectMode {
+        val saved = p.getString("method$id", null)
+        return ReconnectMode.entries.firstOrNull { it.name == saved } ?: ReconnectMode.DATA
+    }
+
+    /** A previous data-only approval never authorizes a radio cycle. */
+    fun setMethod(id: Int, mode: ReconnectMode) {
+        if (id < 0 || method(id) == mode) return
+        if (autoId == id) setAuto(Line.NONE)
+        p.edit().putString("method$id", mode.name).apply()
+    }
+
+    // No phone numbers, SIM serials or network identifiers. A different subscription/slot
+    // combination or firmware build invalidates the manual test for automation.
+    private fun proof(plan: SimPlan) = "${Build.VERSION.INCREMENTAL}/${plan.key}"
+    fun tested(plan: SimPlan?) = plan != null && p.getString("trial", null) == proof(plan)
+    fun markTest(plan: SimPlan?) {
+        // A fresh trial for another configuration cannot re-enable an old approval.
+        if (!tested(plan) && p.contains("auto_sims")) setAuto(Line.NONE)
+        p.edit().putString("trial", plan?.let(::proof)).apply()
+    }
+    fun radioAllowed(plan: SimPlan?) = plan != null && tested(plan) &&
+        autoId == plan.target.id && p.getString("auto_sims", null) == plan.key
+
     val pendingRestore: Int get() = p.getInt("pending", -1)
-    fun confirmed() = p.edit().remove("pending").apply()
+    val pendingSlot: Int get() = p.getInt("pending_slot", -1)
+    val radioPending get() = pendingRestore >= 0 && pendingSlot >= 0
+    fun confirmed() = p.edit().remove("pending").remove("pending_slot").apply()
+    fun finishRepair() {
+        if (!radioPending) return
+        setAuto(Line.NONE)
+        markTest(null)
+        confirmed()
+    }
 
     fun onHold(id: Int) = p.getBoolean("hold$id", false)
     fun hold(id: Int) = p.edit().putBoolean("hold$id", true).apply()
@@ -50,9 +84,10 @@ class Options(ctx: Context) {
     )
 
     // Called before sending the request. A crash must not cause a second automatic attempt.
-    fun reserve(id: Int, automatic: Boolean): Boolean {
+    fun reserve(id: Int, automatic: Boolean, radioSlot: Int = -1): Boolean {
+        if (id < 0 || pendingRestore >= 0) return false
         val next = p.edit().putLong("last", System.currentTimeMillis())
-            .putInt("pending", id).putBoolean("hold$id", true)
+            .putInt("pending", id).putInt("pending_slot", radioSlot).putBoolean("hold$id", true)
         if (automatic) next.putInt("tries", limit().attemptsToday + 1)
             .putString("day", LocalDate.now().toString())
         return next.commit()

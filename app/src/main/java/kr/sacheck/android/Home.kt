@@ -35,25 +35,38 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
         if (state.countdownEnd != null) {
             row.put(action("건너뛰기", color = soft) { command(MonitorService.SKIP) }, left = 10, weight = 1f)
         } else if (low) {
-            row.put(action("재연결", Glyph.REFRESH) { reconnect() }, left = 10, weight = 1f)
+            val label = if (prefs.method(r.line.id) == ReconnectMode.RADIO) "무선 재시작" else "재연결"
+            row.put(action(label, Glyph.REFRESH) { reconnect() }, left = 10, weight = 1f)
         } else {
             row.put(action("복귀 설정", Glyph.SETTINGS) { go(2) }, left = 10, weight = 1f)
         }
-        if (state.countdownEnd != null || state.cycling || state.feedback.isNotBlank() || prefs.pendingRestore >= 0) {
+        if (state.countdownEnd != null || state.cycling || state.observing ||
+            state.feedback.isNotBlank() || prefs.pendingRestore >= 0) {
             val card = left.card()
             when {
-                state.cycling -> card.label("데이터를 다시 연결하고 있어요.", 16, accent, 650)
+                state.cycling -> card.label("${state.step?.label} 중이에요.", 16, accent, 650)
+                prefs.radioPending -> radioRepair(card)
                 prefs.pendingRestore >= 0 -> {
                     card.label("모바일 데이터가 켜져 있는지 확인하세요.", 16, danger, 650)
                     card.put(action("다시 확인", Glyph.REFRESH) { verifyRestore() }, top = 12)
                 }
                 state.countdownEnd != null -> {
                     countdown = card.label("", 17, alertColor, 700)
-                    card.label("연결이 잠시 끊깁니다. 원하지 않으면 건너뛰세요.", 14, muted, top = 5)
+                    card.label(if (state.step?.radio == true) "전화·문자·데이터가 잠시 끊겨요. 보조 SIM도 영향받을 수 있어요."
+                        else "연결이 잠시 끊깁니다. 원하지 않으면 건너뛰세요.", 14, muted, top = 5)
+                }
+                state.observing -> {
+                    observingTimer = card.label("", 17, accent, 700)
+                    card.label(state.feedback.ifBlank { "SA에 다시 연결되는지 확인하고 있어요." },
+                        14, muted, top = 5)
                 }
                 else -> card.label(state.feedback, 15, ink, 550)
             }
-            if (state.offerFlightSettings && low && !state.cycling && prefs.pendingRestore < 0) {
+            if (state.offerRadio && low && !state.cycling && prefs.pendingRestore < 0 && state.countdownEnd == null) {
+                card.label("비행기 모드를 켜지 않고 데이터 SIM의 망 재등록을 시도할 수 있어요.", 14, muted, top = 8)
+                card.put(action("무선 재시작", Glyph.REFRESH) { reconnect(Step.RADIO) }, top = 12)
+            }
+            if (state.offerFlightSettings && low && !state.cycling && prefs.pendingRestore < 0 && state.countdownEnd == null) {
                 card.label("비행기 모드를 직접 켰다 끄면 다시 망을 찾습니다. 두 SIM의 통화와 데이터가 모두 끊길 수 있어요.", 14, muted, top = 8)
                 card.put(action("비행기 모드 설정", Glyph.SETTINGS) {
                     open(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS))
@@ -79,6 +92,10 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
         if (low) {
             detail.divider(15)
             val hint = when {
+                state.cycling -> "해당 회선의 연결이 돌아오는지 확인하고 있어요."
+                state.countdownEnd != null -> "알림 또는 건너뛰기 버튼으로 취소할 수 있어요."
+                state.waitingSecond -> "90초 안에 SA가 보이지 않으면 무선 재시작을 15초 전에 알려 드려요."
+                state.observing -> "결과를 확인하는 동안에는 재연결이 잠시 중지돼요."
                 r.route.canOptIn && !prefs.allowVpn -> "VPN 사용 중 재연결이 꺼져 있어요. 복귀 설정에서 허용할 수 있어요."
                 r.block != null && r.route.vpn -> r.block
                 state.dismissed -> "SA로 복귀할 때까지 자동 시도는 쉬어요."
@@ -86,13 +103,17 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
                     else "SA 복귀 알림이 꺼져 있어요."
                 !state.leftSa && !prefs.includeInitial -> "SA에서 이탈한 뒤에만 자동으로 시도해요."
                 !alerts.canWarn() -> "재연결 안내 알림을 켜 주세요."
+                prefs.method(r.line.id) != ReconnectMode.DATA && !prefs.radioAllowed(simPlan(r.line.id)) ->
+                    "현재 SIM 구성에서 무선 재시작 시험과 자동 허용이 필요해요."
                 prefs.onHold(r.line.id) -> "SA 복귀 전에는 자동으로 반복하지 않아요."
                 shizukuState() != LinkState.READY -> "Shizuku가 연결되면 자동으로 시도해요."
                 r.block != null -> r.block
-                else -> prefs.limit().blocked(System.currentTimeMillis(), true)
-                    ?: "안전 조건이 ${prefs.waitMinutes}분간 유지되면 재연결을 예고해요."
+                else -> null
             }
-            detail.label(hint, 14, muted, top = 13)
+            val blocked = if (hint == null) prefs.limit().blocked(System.currentTimeMillis(), true) else null
+            val status = detail.label(hint ?: blocked
+                ?: "안전 조건이 ${prefs.waitMinutes}분간 유지되면 재연결을 예고해요.", 14, muted, top = 13)
+            if (blocked != null) cooldown = status
             if (r.route.canOptIn && !prefs.allowVpn) {
                 detail.put(action("복귀 설정", Glyph.SETTINGS) { go(2) }, top = 12)
             }
@@ -102,6 +123,7 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
         hero.label("지금 쓰는 망을\n상단바에서", if (compact) 27 else 31, Color.WHITE, 750, top = 18)
         hero.label("SA  ·  NSA  ·  LTE", 16, heroInk, 550, top = 12)
         hero.put(action("실시간 감지 시작", Glyph.SIGNAL, mint, navy) { startMonitoring() }, top = 25)
+        if (prefs.radioPending) radioRepair(left.card())
         val card = left.card()
         card.label("감지에 필요한 권한", 17, ink, 700)
         card.label("전화 권한으로 데이터 회선을 확인하고, 알림 권한으로 상단바에 모드를 표시해요.", 15, muted, top = 9)
@@ -133,7 +155,15 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
     }
 }
 
+private fun MainActivity.radioRepair(card: LinearLayout) {
+    card.label("회선 복구 확인 필요", 16, danger, 650)
+    card.label("원래 SIM의 무선 전원과 망 등록이 확인되지 않았어요. 자동 재연결은 보류합니다.", 14, muted, top = 6)
+    card.put(action(if (repairing) "복구 확인 중" else "회선 복구", Glyph.REFRESH) { verifyRestore() }, top = 12)
+}
+
 fun MainActivity.verifyRestore() {
+    if (live.cycling || repairing) { toast("복구가 끝날 때까지 기다려 주세요."); return }
+    if (prefs.radioPending) { repairRadio(); return }
     val id = prefs.pendingRestore
     val ok = try {
         id >= 0 && canReadPhone() && managerFor(id).isDataEnabled

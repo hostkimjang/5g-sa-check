@@ -107,12 +107,78 @@ class NetworkTest {
     @Test fun briefSaReturnDuringBindingInvalidatesTheOldCountdown() {
         val t = FallbackTracker()
         t.observe(read(Mode.SA), 0)
+        val before = t.saCount
         t.observe(read(Mode.LTE), 1000)
         assertTrue(t.canSchedule(76_000, MINUTE, true))
         t.observe(read(Mode.SA), 76_100)
+        t.observe(read(Mode.SA), 76_200)
         t.observe(read(Mode.LTE), 76_900)
+        assertEquals(before + 1, t.saCount)
         assertFalse(t.canSchedule(77_000, MINUTE, true))
         assertTrue(t.canSchedule(136_900, MINUTE, true))
+    }
+
+    @Test fun naturalReturnExcludesDataOffFlightModeAndStartedAttempts() {
+        for (action in listOf("none", "data", "flight", "radio", "skip")) {
+            val t = FallbackTracker()
+            t.observe(read(Mode.SA), 0)
+            t.observe(read(Mode.NSA), 1000)
+            when (action) {
+                "data" -> t.observe(read(Mode.OFF), 2000)
+                "flight" -> t.observe(read(Mode.AIRPLANE), 2000)
+                "radio" -> t.startingAttempt()
+                "skip" -> t.skip()
+            }
+            t.observe(read(Mode.LTE), 3000)
+            val back = t.observe(read(Mode.SA), 4000).single { it.type == EventType.BACK }
+            assertEquals(action, action == "none" || action == "skip", back.note == UNASSISTED)
+        }
+    }
+
+    @Test fun radioWindowStartsAfterReregistrationAndNeverCountsAsDataSuccess() {
+        fun result(mode: Mode, time: Long): Event {
+            val t = FallbackTracker()
+            t.observe(read(Mode.SA), 0)
+            t.observe(read(Mode.LTE), 1000)
+            t.startingAttempt()
+            t.observe(read(Mode.UNKNOWN), 3000)
+            t.awaitResult(7000, automatic = true, radio = true)
+            assertEquals(89_000L, t.remainingObservation(8000))
+            val events = t.observe(read(mode), 7000 + time)
+            assertTrue(events.none { it.type == EventType.RECOVERED || it.note == UNASSISTED })
+            assertNull(t.remainingObservation(7000 + time))
+            return events.single { it.note == "자동" }
+        }
+        assertTrue(result(Mode.SA, 10).description().contains("재등록 직후"))
+        assertEquals(EventType.RADIO_SA, result(Mode.SA, OBSERVE_AFTER).type)
+        assertEquals(EventType.RADIO_UNVERIFIED, result(Mode.SA, OBSERVE_AFTER + 1).type)
+        assertEquals(EventType.RADIO_STILL_LOW, result(Mode.NSA, OBSERVE_AFTER).type)
+        assertEquals(EventType.RADIO_STILL_LOW, result(Mode.LTE, OBSERVE_AFTER).type)
+        assertEquals(EventType.RADIO_UNVERIFIED, result(Mode.OFF, OBSERVE_AFTER).type)
+    }
+
+    @Test fun airplaneOrNewSimEndsTheRadioObservation() {
+        for (flight in listOf(true, false)) {
+            val t = FallbackTracker()
+            t.observe(read(Mode.LTE), 0)
+            t.awaitResult(1000, radio = true)
+            val events = t.observe(if (flight) read(Mode.AIRPLANE) else read(Mode.NSA, 2), 2000)
+            assertEquals(flight, events.any { it.type == EventType.RADIO_INTERRUPTED })
+            assertNull(t.remainingObservation(2000))
+            val sa = t.observe(read(Mode.SA), 5000)
+            assertEquals(flight, sa.any { it.type == EventType.AIRPLANE_SA })
+            assertTrue(sa.none { it.type == EventType.RADIO_SA || it.type == EventType.RECOVERED })
+        }
+    }
+
+    @Test fun automaticCountdownRespectsAnEarlierManualTrialAndShowsTimeLeft() {
+        val t = Limit(1234, 0)
+        assertEquals(AUTO_COOLDOWN, t.remaining(1234, true))
+        assertEquals(MINUTE, t.remaining(1234, false))
+        assertTrue(t.blocked(1234 + AUTO_COOLDOWN - 1, true)!!.contains("1초"))
+        assertNull(t.blocked(1234 + AUTO_COOLDOWN, true))
+        assertNull(t.blocked(1234 + MINUTE, false))
+        assertEquals(0L, Limit(0, 0).remaining(4000, true))
     }
 
     @Test fun onlyAnObservedSaWithinTheWindowCounts() {

@@ -1,0 +1,142 @@
+package kr.sacheck.android
+
+enum class ReconnectMode(val label: String) {
+    DATA("데이터 재연결"), RADIO("무선 재시작"), STAGED("단계별 재연결");
+
+    val first get() = if (this == RADIO) Step.RADIO else Step.DATA
+}
+
+enum class Step(val label: String) {
+    DATA("데이터 재연결"), RADIO("무선 재시작"), SECOND("2단계 무선 재시작");
+    val radio get() = this != DATA
+}
+
+data class SimSlot(val id: Int, val slot: Int) {
+    val valid get() = id > 0 && id < Int.MAX_VALUE && slot >= 0 && slot < 8
+}
+
+/** Keep the original subscription/slot pair even if Android moves data to a different SIM. */
+@ConsistentCopyVisibility
+data class SimPlan private constructor(val target: SimSlot, val peers: List<SimSlot>) {
+    val slots get() = listOf(target) + peers
+    val encoded get() = slots.flatMap { listOf(it.id, it.slot) }.toIntArray()
+    val key get() = encoded.joinToString(",")
+
+    companion object {
+        fun create(id: Int, slots: List<SimSlot>): SimPlan? {
+            if (slots.isEmpty() || slots.any { !it.valid } ||
+                slots.distinctBy { it.slot }.size != slots.size ||
+                slots.distinctBy { it.id }.size != slots.size) return null
+            val selected = slots.singleOrNull { it.id == id } ?: return null
+            return SimPlan(selected, slots.filterNot { it == selected }.sortedBy { it.slot })
+        }
+
+        fun decode(id: Int, values: IntArray): SimPlan? {
+            if (values.size !in 2..16 || values.size % 2 != 0) return null
+            return create(id, values.toList().chunked(2).map { SimSlot(it[0], it[1]) })
+        }
+    }
+}
+
+/** The only exception to the 30-minute cooldown is the second step of this exact request. */
+data class FollowUp(val plan: SimPlan, val route: Route, val reservedAt: Long) {
+    fun permitted(current: Reading, activePlan: SimPlan?, method: ReconnectMode,
+                  autoId: Int, verified: Boolean, budget: Limit): Boolean =
+        current.line.id == plan.target.id && activePlan == plan && current.route == route &&
+            current.block == null && current.mode.fallback && method == ReconnectMode.STAGED &&
+            autoId == plan.target.id && verified && budget.lastTry == reservedAt &&
+            budget.attemptsToday < DAILY_CAP
+}
+
+/** A write is always bound to one immutable target. No global or peer power API is exposed. */
+interface RadioSwitch {
+    fun ready(): Boolean
+    fun peersReady(): Boolean
+    fun targetOff(): Boolean
+    fun targetOnline(): Boolean
+    fun turnOff(): Boolean
+    fun turnOn()
+    fun pause(ms: Long)
+    fun elapsed(): Long
+}
+
+// The modem may acknowledge the request before starting a graceful detach. AOSP waits
+// up to ten seconds just for data teardown. Observe actual power and registration too.
+private const val OFF_WAIT = 20_000L
+private const val ON_WAIT = 12_000L
+
+private inline fun RadioSwitch.waitFor(timeout: Long, condition: () -> Boolean): Boolean {
+    val start = elapsed()
+    do {
+        if (condition()) return true
+        pause(250)
+    } while (elapsed() - start < timeout)
+    return false
+}
+
+/** An ON-only repair is also usable after an app crash. A failed OFF acknowledgement is
+ * ambiguous, so restore even if the binder died or the target never reported POWER_OFF. */
+fun restoreRadio(port: RadioSwitch): Boolean =
+    restoreRadio(port, attempts = 3, settle = false) {}
+
+private fun restoreRadio(port: RadioSwitch, attempts: Int, settle: Boolean, observe: () -> Unit): Boolean {
+    repeat(attempts) {
+        runCatching { port.turnOn() }
+        val online = runCatching {
+            val earliest = port.elapsed() + if (settle) 2500 else 0
+            port.waitFor(ON_WAIT) {
+                observe()
+                port.elapsed() >= earliest && runCatching { port.targetOnline() }.getOrDefault(false)
+            }
+        }.getOrDefault(false)
+        if (online) return true
+    }
+    return false
+}
+
+fun restartRadio(port: RadioSwitch): Int {
+    if (!runCatching { port.peersReady() && port.ready() }.getOrDefault(false)) {
+        return CycleResult.RADIO_BLOCKED
+    }
+    var peersOk = true
+    fun checkPeers() {
+        if (!runCatching { port.peersReady() }.getOrDefault(false)) peersOk = false
+    }
+    var restored: Boolean
+    var detached = false
+    var accepted = false
+    var earlyRestore = false
+    try {
+        accepted = runCatching { port.turnOff() }.getOrDefault(false)
+        port.waitFor(OFF_WAIT) {
+            checkPeers()
+            detached = runCatching { port.targetOff() }.getOrDefault(false)
+            if (!peersOk && !detached && !earlyRestore) {
+                // ON can be a no-op while a delayed OFF is still pending. Request
+                // recovery immediately but keep watching for a late detach.
+                earlyRestore = true
+                runCatching { port.turnOn() }
+            }
+            detached
+        }
+        if (detached && accepted && peersOk) {
+            repeat(5) {
+                if (peersOk) {
+                    port.pause(260)
+                    checkPeers()
+                }
+            }
+        }
+    } catch (_: Exception) {
+        detached = false
+    } finally {
+        restored = restoreRadio(port, if (earlyRestore) 2 else 3, !detached, ::checkPeers)
+    }
+    if (!restored) return CycleResult.VERIFY_RADIO
+    checkPeers()
+    return when {
+        !peersOk -> CycleResult.PEER_CHANGED
+        !accepted || !detached -> CycleResult.RADIO_REJECTED
+        else -> CycleResult.OK
+    }
+}

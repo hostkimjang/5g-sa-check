@@ -59,12 +59,13 @@ class Alerts(private val ctx: Context) {
 
     fun ongoing(
         r: Reading, status: String, deadline: Long? = null, alert: Boolean = false,
-        sound: Boolean = false, offerFlightSettings: Boolean = false
+        sound: Boolean = false, offerFlightSettings: Boolean = false, radioRestart: Boolean = false
     ): Notification {
         val countdown = deadline != null
         val title = "네트워크 모드: ${r.mode.mark}"
         val explainFlight = offerFlightSettings && !countdown && r.mode.fallback
         val explanation = when {
+            countdown && radioRestart -> "이 SIM의 전화·문자·데이터가 끊기며 보조 SIM에도 영향이 있을 수 있어요."
             countdown -> "모바일 데이터를 껐다 켜는 동안 연결이 잠시 끊깁니다."
             explainFlight -> "비행기 모드를 직접 켰다 끄면 다시 망을 찾습니다. 두 SIM의 통화와 데이터가 모두 끊길 수 있어요."
             else -> r.reason
@@ -94,12 +95,13 @@ class Alerts(private val ctx: Context) {
     // Keep the same foreground ID for all phases, including the cancellable countdown.
     fun show(notification: Notification) = nm.notify(ONGOING_ID, notification)
 
-    fun restoreWarning(text: String) {
+    fun restoreWarning(text: String, radio: Boolean = false) {
         if (!visible()) return
         show(Notification.Builder(ctx, if (canWarn()) ALERT else STATUS)
-            .setSmallIcon(Mode.OFF.icon()).setContentTitle("모바일 데이터 확인 필요")
+            .setSmallIcon(Mode.OFF.icon()).setContentTitle(if (radio) "회선 복구 확인 필요" else "모바일 데이터 확인 필요")
             .setContentText(text).setContentIntent(open()).setAutoCancel(true)
-            .setStyle(Notification.BigTextStyle().bigText(text)).addAction(dataSettings()).build())
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .addAction(if (radio) action("회선 복구", open()) else dataSettings()).build())
     }
 
     fun warningPresent(): Boolean = nm.activeNotifications.any {

@@ -6,6 +6,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StatisticsTest {
+    @Test fun statsDistinguishTwoStageRadioDataFlightAndLegacyReturnsPerSim() {
+        val stats = Stats(0, MINUTE, 1)
+        fun record(type: EventType, note: String = "", sim: Int = 1) {
+            stats.add(Record(Line(sim, "SIM $sim"), 200, Event(type, Mode.SA, note = note)))
+        }
+        record(EventType.AUTO, Step.DATA.name)
+        record(EventType.STILL_LOW)
+        record(EventType.AUTO, Step.SECOND.name)
+        record(EventType.RADIO_SA, "자동")
+        record(EventType.RADIO_SA, "수동", 2)
+        record(EventType.MANUAL, Step.RADIO.name)
+        record(EventType.RADIO_PEER_LOSS)
+        record(EventType.MANUAL) // v1.1 data-only attempt
+        record(EventType.RECOVERED)
+        record(EventType.RADIO_INTERRUPTED)
+        record(EventType.AIRPLANE_SA)
+        record(EventType.BACK)
+        record(EventType.BACK, UNASSISTED)
+        record(EventType.BACK, UNASSISTED, 2)
+        assertEquals(2, stats.auto)
+        assertEquals(2, stats.manual)
+        assertEquals(2, stats.radioAttempts)
+        assertEquals(1, stats.afterRadio)
+        assertEquals(1, stats.afterAirplane)
+        assertEquals(1, stats.interrupted)
+        assertEquals(1, stats.recovered)
+        assertEquals(1, stats.stayed)
+        assertEquals(1, stats.peerAlerts)
+        assertEquals(1, stats.failed)
+        assertEquals(2, stats.returns)
+        assertEquals(1, stats.unassisted)
+    }
+
     private val seoul = ZoneId.of("Asia/Seoul")
     private val midnight = Instant.parse("2026-12-21T15:00:00Z").toEpochMilli()
     private val a = Line(8, "SIM 1")

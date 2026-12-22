@@ -3,6 +3,7 @@ package kr.sacheck.android
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
 import android.net.NetworkCapabilities
@@ -16,6 +17,66 @@ import org.junit.Test
 
 class StatusTest {
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun radioApprovalAndPendingRecoveryAreBoundToTheTestedSimConfiguration() {
+        val file = "options_test_${System.nanoTime()}"
+        val isolated = object : ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = ctx.getSharedPreferences(file, mode)
+        }
+        val line = Line(7, "SIM 2")
+        val plan = requireNotNull(SimPlan.create(7, listOf(SimSlot(7, 1), SimSlot(8, 0))))
+        val single = requireNotNull(SimPlan.create(7, listOf(SimSlot(7, 1))))
+        try {
+            val prefs = Options(isolated)
+            assertEquals(ReconnectMode.DATA, prefs.method(7))
+            prefs.setAuto(line)
+            prefs.setMethod(7, ReconnectMode.STAGED)
+            assertEquals(-1, prefs.autoId)
+            assertEquals(ReconnectMode.DATA, prefs.method(8))
+            assertFalse(prefs.radioAllowed(plan))
+            prefs.markTest(plan)
+            assertTrue(prefs.tested(plan))
+            assertFalse(prefs.radioAllowed(plan))
+            prefs.setAuto(line, plan)
+            assertTrue(prefs.radioAllowed(plan))
+            assertFalse(prefs.radioAllowed(single))
+            assertFalse(prefs.radioAllowed(null))
+            prefs.markTest(single)
+            assertEquals(-1, prefs.autoId)
+            prefs.markTest(plan)
+            assertFalse(prefs.radioAllowed(plan))
+            prefs.setAuto(line, plan)
+            assertTrue(prefs.reserve(7, automatic = true))
+            assertFalse(prefs.radioPending)
+            prefs.confirmed()
+            assertTrue(prefs.reserve(7, automatic = true, radioSlot = 1))
+            val restarted = Options(isolated)
+            assertTrue(restarted.radioPending)
+            assertEquals(7, restarted.pendingRestore)
+            assertEquals(1, restarted.pendingSlot)
+            assertFalse(restarted.reserve(8, automatic = false))
+            assertEquals(2, restarted.limit().attemptsToday)
+            restarted.finishRepair()
+            assertFalse(restarted.radioPending)
+            assertFalse(restarted.tested(plan))
+            assertEquals(-1, restarted.autoId)
+            assertTrue(restarted.onHold(7))
+        } finally {
+            ctx.deleteSharedPreferences(file)
+        }
+    }
+
+    @Test fun secondStageNotificationNamesRiskAndCancelsDirectly() {
+        val note = Alerts(ctx).ongoing(Reading(mode = Mode.NSA), "2단계 무선 재시작 예정 · 눌러서 취소",
+            SystemClock.elapsedRealtime() + COUNTDOWN, alert = true, sound = true, radioRestart = true)
+        val body = note.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+        assertTrue(body.contains("2단계 무선 재시작"))
+        assertTrue(body.contains("보조 SIM"))
+        assertTrue(body.contains("전화"))
+        assertTrue(note.contentIntent.isService)
+        assertEquals(note.actions.first().actionIntent, note.contentIntent)
+        assertTrue(note.actions.none { it.title.toString().contains("비행기") })
+    }
 
     @Test fun threeModesHaveDistinctIconsAndTheRightNotificationCopy() {
         val alerts = Alerts(ctx)
