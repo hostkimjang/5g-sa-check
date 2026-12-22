@@ -129,6 +129,66 @@ class NetworkTest {
         assertTrue(EventType.UNVERIFIED in outcome(150_000, Mode.SA))
     }
 
+    @Test fun airplaneModeEndsDataObservationThenStartsAnIndependentClock() {
+        for (auto in listOf(false, true)) {
+            val t = FallbackTracker()
+            t.observe(read(Mode.SA), 0)
+            t.observe(read(Mode.LTE), 1000)
+            t.awaitResult(6000, auto)
+            val first = t.observe(read(Mode.AIRPLANE), 21_000)
+            assertEquals(1, first.count { it.type == EventType.INTERRUPTED })
+            assertNull(t.remainingObservation(21_000))
+            assertTrue(t.observe(read(Mode.AIRPLANE), 22_000).isEmpty())
+            t.observe(read(Mode.UNKNOWN), 23_000)
+            val sa = t.observe(read(Mode.SA), 26_000)
+            assertEquals(3000L, sa.single { it.type == EventType.AIRPLANE_SA }.duration)
+            assertFalse(sa.any { it.type == EventType.RECOVERED })
+            assertEquals(1, sa.count { it.type == EventType.BACK })
+            assertTrue(t.observe(read(Mode.SA), 97_000).isEmpty())
+        }
+    }
+
+    @Test fun flightMayHideTheSimButMustNeverCreditADifferentSim() {
+        fun after(sim: Int, time: Long): List<EventType> {
+            val t = FallbackTracker()
+            t.observe(read(Mode.LTE), 1000)
+            t.awaitResult(2000)
+            val start = t.observe(read(Mode.AIRPLANE, -1), 10_000)
+            assertTrue(start.any { it.type == EventType.INTERRUPTED })
+            t.observe(read(Mode.NO_SIM, -1), 12_000)
+            return t.observe(read(Mode.SA, sim), time).map { it.type }
+        }
+        assertTrue(EventType.AIRPLANE_SA in after(1, 102_000))
+        assertFalse(EventType.AIRPLANE_SA in after(2, 15_000))
+        assertFalse(EventType.AIRPLANE_SA in after(1, 102_001))
+    }
+
+    @Test fun aNewDataCycleSupersedesTheEarlierFlightObservation() {
+        val t = FallbackTracker()
+        t.observe(read(Mode.LTE), 0)
+        t.observe(read(Mode.AIRPLANE), 1000)
+        t.observe(read(Mode.LTE), 3500)
+        t.awaitResult(45_000, automatic = true)
+        val sa = t.observe(read(Mode.SA), 51_000)
+        assertTrue(sa.none { it.type == EventType.AIRPLANE_SA })
+        val result = sa.single { it.type == EventType.RECOVERED }
+        assertEquals(6000L, result.duration)
+        assertEquals("자동", result.note)
+    }
+
+    @Test fun aBandReportAloneDoesNotTriggerOrBypassAnAutomaticAttempt() {
+        val tracker = FallbackTracker()
+        tracker.observe(read(Mode.SA), 0)
+        val nsa = read(Mode.NSA).copy(band = BandReading(true, "B3+n78"))
+        tracker.observe(nsa, 1000)
+        assertFalse(tracker.canSchedule(59_000, MINUTE, false))
+        tracker.observe(read(Mode.LTE).copy(band = BandReading(true, "B8")), 60_000)
+        assertTrue(tracker.canSchedule(61_000, MINUTE, false))
+        tracker.skip()
+        tracker.observe(nsa, 100_000)
+        assertFalse(tracker.canSchedule(170_000, MINUTE, true))
+    }
+
     @Test fun allGuardsMustPassOnTheSameSubscription() {
         val g = Guard(7,7,true,false,Route.MOBILE,true,false,true)
         assertNull(g.blocked(7))

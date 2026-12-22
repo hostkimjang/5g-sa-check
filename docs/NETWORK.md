@@ -1,0 +1,54 @@
+# LTE에서 SA로 돌아오지 않을 때 확인할 것
+
+**같은 장소에서 비행기 모드를 해제한 뒤 SA에 붙었다면 그 시점에 해당 단말과 회선이 SA에 접속할 수 있었다는 근거입니다.** 그 직전에도 단말이 같은 5G 셀을 측정했는지, LTE에 머문 이유가 무엇인지는 이것만으로 알 수 없습니다.
+
+## 밴드와 접속 상태를 구분하기
+
+| 보이는 정보 | 해석할 수 있는 범위 |
+| --- | --- |
+| LTE B8, `EARFCN` | LTE 무선 채널입니다. 주변 목록의 `N1>` 같은 행 번호와 실제 `Band/BW` 열을 구분하세요. |
+| `n78` 또는 NR 항목의 `Band 78` | 5G NR의 주파수 대역입니다. SA와 NSA 양쪽에서 사용할 수 있습니다. |
+| `EN-DC Support`, `NR_Mode NSA`와 함께 `SCG Release`, 비어 있는 NR 밴드·채널 | LTE와 NR을 묶는 기능에 관한 표시입니다. 그 순간 활성 NR 보조 셀을 확인할 근거가 부족합니다. |
+| LTE가 주 셀이고 NR 보조 셀 정보가 유효함 | LTE 기반의 이중 연결일 수 있습니다. NR이 별도의 SA 주 셀로 등록됐다는 뜻은 아닙니다. |
+| 앱의 SA 표시 | 안드로이드가 현재 데이터 망 유형을 NR로 보고했습니다. 단말 진단 화면의 5G 등록 절차 완료 시점과는 차이가 날 수 있습니다. |
+
+진단 화면의 필드명과 갱신 시점은 제조사·모뎀에 따라 달라질 수 있습니다. [LTE 채널 번호 표](https://www.etsi.org/deliver/etsi_ts/136100_136199/136101/17.12.00_60/ts_136101v171200p.pdf#page=189)와 [NR 밴드 표](https://www.etsi.org/deliver/etsi_ts/138100_138199/13810101/15.22.00_60/ts_13810101v152200p.pdf#page=19)도 별개입니다. 안드로이드의 [NSA 표시 값](https://developer.android.com/reference/android/telephony/TelephonyDisplayInfo#OVERRIDE_NETWORK_TYPE_NR_NSA)은 EN-DC를 지원하는 경우와 실제 보조 셀에 연결된 경우를 모두 포함할 수 있습니다. [AOSP의 NR 상태 설명](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android17-release/telephony/java/android/telephony/NetworkRegistrationInfo.java#165)도 두 상태를 구분합니다.
+
+## 데이터 재연결과 비행기 모드가 다른 이유
+
+앱은 Shizuku를 통해 **해당 SIM의 사용자 데이터 설정**을 껐다 켭니다. [안드로이드 데이터 연결 제어 API](https://developer.android.com/reference/android/telephony/TelephonyManager#setDataEnabledForReason(int,%20boolean))는 사용자의 데이터 연결을 제어합니다. 이 조작만으로 휴대전화가 LTE 등록을 해제하거나 다른 셀에 등록하도록 강제할 수 없습니다.
+
+비행기 모드는 [셀룰러 무선 기능의 상태](https://developer.android.com/reference/android/provider/Settings.Global#AIRPLANE_MODE_RADIOS)까지 바꿀 수 있습니다. 해제한 뒤 단말이 망을 다시 선택하는 과정에서 NR을 선택할 기회가 생깁니다. NR의 셀 선택 절차에는 [저장된 정보를 이용하는 방법과 초기 선택](https://www.etsi.org/deliver/etsi_ts/138300_138399/138304/18.05.00_60/ts_138304v180500p.pdf#page=21)이 모두 있습니다. 매번 저장 정보가 지워지거나 SA가 우선 선택된다고 단정할 수 없습니다.
+
+### 상태별로 달라지는 망 선택
+
+- **LTE 연결 중**에는 다른 무선 방식으로 핸드오버할 때 망이 전환 준비와 실행을 제어합니다. `RRC CONNECTED` 상태가 이어질 때에는 유휴 상태의 재선택 규칙만으로 설명하기 어렵습니다. [3GPP TS 36.300 10.2.2절](https://www.etsi.org/deliver/etsi_ts/136300_136399/136300/18.02.00_60/ts_136300v180200p.pdf#page=171)
+- **LTE 유휴 상태**에서는 NR 주파수의 재선택 우선순위, 신호 품질·세기 조건과 조건이 유지된 시간 등이 영향을 줍니다. LTE의 SIB24에는 NR 재선택 관련 정보가 담길 수 있습니다. [3GPP TS 36.304 5.2.4절](https://www.etsi.org/deliver/etsi_ts/136300_136399/136304/17.06.00_60/ts_136304v170600p.pdf#page=32) · [SIB24 구성 예](https://www.etsi.org/deliver/etsi_ts/136500_136599/136508/18.04.00_60/ts_136508v180400p.pdf#page=199)
+- **망 등록 확인**에는 SA 표시가 나온 시각과 등록이 완료된 시각을 구분합니다. [3GPP TS 24.501](https://www.etsi.org/deliver/etsi_ts/124500_124599/124501/17.13.00_60/ts_124501v171300p.pdf#page=131)은 등록 요청을 시작한 상태와 이미 등록한 상태를 구분합니다. 앱은 모뎀의 5GMM 메시지나 사업자의 셀별 정책을 읽지 않습니다.
+
+## Android 16 에뮬레이터 비교 실험
+
+LTE로 고정한 전용 시험 단말에서 **데이터 연결**, **셀룰러 무선 전원**, **패킷 망 등록**을 별도로 읽었습니다. 실제 통신사에서 SA가 잡힐 확률을 측정하는 실험은 아닙니다.
+
+| 조작 | 데이터 연결 | 무선 전원 | 패킷 망 등록 |
+| --- | --- | --- | --- |
+| 시작 | 연결 | 켜짐 | LTE · HOME |
+| 데이터만 끄기 | 끊김 | 켜짐 | LTE · HOME |
+| 데이터 다시 켜기 | 연결 | 켜짐 | LTE · HOME |
+| 비행기 모드 켜기 | 끊김 | 꺼짐 | UNKNOWN |
+| 비행기 모드 해제 | 연결 | 켜짐 | LTE · HOME |
+
+다른 실험에서 데이터를 끈 뒤 1·5·15·30초에 확인했을 때 모두 LTE 등록이 유지됐습니다. **연결을 끊는 시간을 늘리는 것과 무선 전원을 바꾸는 것은 다른 동작**입니다. [안드로이드 연결 상태 값](https://developer.android.com/reference/android/telephony/TelephonyManager#DATA_DISCONNECTED)과 [AOSP 무선 전원 값](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/telephony/java/android/telephony/TelephonyManager.java#11771)을 참고하세요.
+
+## 같은 장소에서 원인을 좁히는 방법
+
+통화나 핫스팟, 중요한 전송이 없는 상황에서만 비교하세요. 비행기 모드는 두 SIM 모두에 영향을 줄 수 있습니다. 앱이 자동으로 비행기 모드를 전환하지 않습니다.
+
+1. 같은 위치, 같은 기본 데이터 SIM, 같은 네트워크 설정에서 비교합니다. 수동으로 비교할 때는 앱의 자동 재연결을 꺼서 두 시도가 섞이지 않게 합니다.
+2. **그대로 대기**한 구간, **데이터만 재연결**한 구간, **직접 비행기 모드를 켰다 끈** 구간을 별개로 둡니다. 비슷한 LTE 상태가 다시 발생했을 때 각각 90초간 관찰합니다. 한 방법을 시험하는 도중 다른 방법을 적용했다면 첫 결과를 미확인으로 둡니다.
+3. 조작 시각, 앱의 모드·경로·밴드, 가능한 경우 `RRC`와 `SCG` 상태, NR 밴드 유무, SA가 처음 관측된 시각과 90초 뒤 상태만 기록합니다. 유휴 상태 비교 중 속도 측정이나 반복 통신은 피합니다. VPN이 있다는 사실만으로 트래픽이 계속 발생한다고 판단하지 않습니다.
+4. 이동 여부를 분리합니다. 이동한 경우 망 선택 조건이 달라져 재연결의 영향을 판단하기 어렵습니다. 통신사 측의 실제 우선순위나 핸드오버 사유를 확정하려면 별도 망 진단이 필요합니다.
+
+앱의 자동 시도 조건은 허용한 SIM에서 NSA·LTE가 지속된 시간과 보호 조건입니다. 주변 n밴드가 보이는 것만으로 자동 시도하지 않습니다. 기본적으로 이전 SA 이탈이 필요하며, 시작부터 LTE·NSA인 경우를 포함하려면 별도 옵션을 켭니다. [세부 설정](GUIDE.md#재연결이-안-될-때)
+
+**개인정보 보호**를 위해 원본 서비스 화면이나 전체 시스템 로그를 공개 이슈에 올리지 마세요. 전화번호, IMEI, 임시 가입자 식별자, 기지국 ID, IP 주소, 무선 디버깅 코드와 다른 앱의 알림이 노출될 수 있습니다.

@@ -36,7 +36,7 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases/latest)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.1.0.apk'
+$apk = '.\5G-SA-Check-1.1.1.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -61,6 +61,13 @@ adb -e shell am instrument -w -e previewNsa true kr.sacheck.android.test/android
 ```
 
 `previewNsa`는 테스트 APK에서 제공하는 모의 입력입니다. NSA 알림을 잠시 띄운 다음 지우며 통계에 쓰지 않습니다. Android 12에서는 알림 권한 부여 명령을 생략합니다. VPN 테스트는 `NetworkRequest`의 전송 유형 조합으로 분기 조건을 확인합니다. 실제 VPN 터널이나 망 설정을 만들지 않습니다.
+
+## v1.1.1 확인 범위
+
+- 단위 테스트 41개와 Android 16(API 36) 기기 테스트 8개를 통과했습니다. 두 빌드 유형의 Lint는 각각 오류 0개, 기존 경고 3개입니다.
+- 1.1.0에서 데이터 재연결 뒤 외부에서 비행기 모드를 켰다 끄면 SA 관측이 데이터 재연결 결과로 남는 문제를 재현했습니다. 기록을 유지한 채 업데이트하고 같은 실험을 반복해 데이터 재연결 뒤 SA 0회, 비행기 모드로 확인 중단 2회, 해제 뒤 SA 2회를 확인했습니다. SA 망 유형은 시험 모뎀으로 지정했습니다.
+- 90초 동안 LTE를 유지한 시험에서 안내 알림과 설정 바로가기를 확인했습니다. 설정을 열어도 비행기 모드는 꺼져 있었고 데이터는 켜져 있었습니다.
+- 재연결 진단에서 접속 밴드, 자동 시도 설정과 Shizuku 권한을 확인했습니다. [데이터만 끈 경우와 비행기 모드의 시험 결과](NETWORK.md)를 별도로 정리했습니다.
 
 ## v1.1.0 확인 범위
 

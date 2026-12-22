@@ -16,15 +16,30 @@ fun MainActivity.diagnoseConnection() {
             append("Shizuku  ·  ${link.label}\n")
             if (state.running) {
                 append("${r.line.label}  ·  ${r.mode.mark}\n${r.route.label}\n")
+                r.band.label?.let { append("접속 셀 밴드  ·  $it\n") }
+                if (r.mode.fallback) {
+                    append(if (r.band.nrSecondary) "NR 보조 셀이 보고됐어요. SA 가능 여부는 알 수 없어요.\n"
+                        else "현재 LTE 기반이에요. 주변 SA 접속 가능 여부는 알 수 없어요.\n")
+                }
                 if (r.route.vpn) append("VPN 중 재연결  ·  ${if (prefs.allowVpn) "허용" else "꺼짐"}\n")
                 append("\n")
                 val block = r.manualBlock ?: prefs.limit().blocked(System.currentTimeMillis(), false)
                 if (block != null) append("수동  ·  $block\n")
                 if (prefs.autoId == r.line.id && r.line.id >= 0) {
-                    val pause = r.block ?: if (prefs.onHold(r.line.id)) "SA 복귀 대기 중"
-                        else prefs.limit().blocked(System.currentTimeMillis(), true)
-                    if (pause != null) append("자동  ·  $pause\n")
-                }
+                    val reason = when {
+                        r.block != null -> r.block
+                        state.cycling -> "재연결 중이에요."
+                        state.countdownEnd != null -> "재연결 예고 중이에요."
+                        prefs.pendingRestore >= 0 -> "데이터 켜짐을 확인하세요."
+                        link != LinkState.READY -> "Shizuku를 확인하세요."
+                        !alerts.canWarn() -> "재연결 안내 알림을 켜 주세요."
+                        state.dismissed || prefs.onHold(r.line.id) -> "이번 시도는 끝났어요. SA에 돌아올 때까지 다시 시도하지 않아요."
+                        !state.leftSa && !prefs.includeInitial -> "SA 이탈을 기다리고 있어요."
+                        else -> prefs.limit().blocked(System.currentTimeMillis(), true)
+                            ?: "안전 조건이 ${prefs.waitMinutes}분간 유지되면 재연결을 예고해요."
+                    }
+                    append("자동  ·  $reason\n")
+                } else if (r.mode.fallback) append("자동  ·  이 회선에서 꺼져 있어요.\n")
             }
             append("\n$status\n\n진단 중에는 모바일 데이터 설정을 바꾸지 않습니다.")
         }

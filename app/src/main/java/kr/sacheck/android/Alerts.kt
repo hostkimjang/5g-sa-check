@@ -51,17 +51,24 @@ class Alerts(private val ctx: Context) {
         Notification.Action.Builder(null, title, pending).build()
     private fun dataSettings() = action("데이터 설정",
         PendingIntent.getActivity(ctx, 1, ctx.internetSettings(), flags))
+    private fun flightSettings() = action("비행기 모드 설정", PendingIntent.getActivity(ctx, 3,
+        Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags))
     private fun send(cmd: String) = PendingIntent.getService(ctx, 2,
         Intent(ctx, MonitorService::class.java).setAction(cmd), flags)
     private fun command(title: String, cmd: String) = action(title, send(cmd))
 
     fun ongoing(
         r: Reading, status: String, deadline: Long? = null, alert: Boolean = false,
-        sound: Boolean = false
+        sound: Boolean = false, offerFlightSettings: Boolean = false
     ): Notification {
         val countdown = deadline != null
         val title = "네트워크 모드: ${r.mode.mark}"
-        val explanation = if (countdown) "모바일 데이터를 껐다 켜는 동안 연결이 잠시 끊깁니다." else r.reason
+        val explainFlight = offerFlightSettings && !countdown && r.mode.fallback
+        val explanation = when {
+            countdown -> "모바일 데이터를 껐다 켜는 동안 연결이 잠시 끊깁니다."
+            explainFlight -> "비행기 모드를 직접 켰다 끄면 다시 망을 찾습니다. 두 SIM의 통화와 데이터가 모두 끊길 수 있어요."
+            else -> r.reason
+        }
         val line = listOfNotNull(r.line.label, r.route.label, r.band.label).joinToString(" · ")
         val detail = listOf(status, line, explanation).joinToString("\n")
         val builder = Notification.Builder(ctx, if (alert) ALERT else STATUS)
@@ -79,6 +86,7 @@ class Alerts(private val ctx: Context) {
                 .setUsesChronometer(true).setChronometerCountDown(true)
                 .addAction(command("이번엔 건너뛰기", MonitorService.SKIP))
         }
+        if (explainFlight) builder.addAction(flightSettings())
         return builder.addAction(dataSettings()).addAction(command("감지 중지", MonitorService.STOP)).build()
     }
 

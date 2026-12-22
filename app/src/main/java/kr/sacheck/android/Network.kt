@@ -72,7 +72,8 @@ data class Reading(
 )
 
 enum class EventType {
-    MODE, LOSS, BACK, AUTO, MANUAL, TOGGLED, FAILED, RECOVERED, STILL_LOW, UNVERIFIED, SKIPPED, BAND_CHANGE
+    MODE, LOSS, BACK, AUTO, MANUAL, TOGGLED, FAILED, RECOVERED, STILL_LOW, UNVERIFIED, SKIPPED, BAND_CHANGE,
+    INTERRUPTED, AIRPLANE_SA
 }
 
 data class Event(
@@ -107,9 +108,30 @@ class FallbackTracker {
     private var safeRoute: Route? = null
     private var lostAt: Long? = null
     private var pendingAt: Long? = null
+    private var pendingKind = ""
+    private var flightLine = -1
+    private var flightEnded: Long? = null
+    var flightCount = 0
+        private set
 
     fun observe(r: Reading, now: Long): List<Event> {
         val events = mutableListOf<Event>()
+        // Flight mode can temporarily hide the subscription. End the data-only observation
+        // before processing that change. A fresh radio registration is a separate observation.
+        if (r.mode == Mode.AIRPLANE && mode != Mode.AIRPLANE) {
+            flightCount++
+            flightLine = if (line >= 0) line else r.line.id
+            flightEnded = null
+            pendingAt?.let { events.add(Event(EventType.INTERRUPTED, r.mode, now - it, pendingKind)) }
+            pendingAt = null
+        }
+        if (r.mode != Mode.AIRPLANE && mode == Mode.AIRPLANE && flightLine >= 0) {
+            flightEnded = now
+        }
+        if ((r.line.id >= 0 && r.line.id != flightLine) || r.mode == Mode.OFF) {
+            flightLine = -1
+            flightEnded = null
+        }
         val changeLine = line != r.line.id
         if (changeLine) {
             line = r.line.id
@@ -164,8 +186,16 @@ class FallbackTracker {
                 else -> null
             }
             if (type != null) {
-                events.add(Event(type, mode, age))
+                events.add(Event(type, mode, age, pendingKind))
                 pendingAt = null
+            }
+        }
+        flightEnded?.let { end ->
+            val elapsed = now - end
+            if (elapsed > OBSERVE_AFTER) flightEnded = null
+            else if (mode == Mode.SA && line == flightLine) {
+                events.add(Event(EventType.AIRPLANE_SA, mode, elapsed))
+                flightEnded = null
             }
         }
         return events
@@ -191,7 +221,11 @@ class FallbackTracker {
             pendingAt == null && safeSince?.let { now - it >= wait } == true
 
     fun skip() { dismissed = true }
-    fun awaitResult(now: Long) { pendingAt = now }
+    fun awaitResult(now: Long, automatic: Boolean = false) {
+        flightEnded = null
+        pendingAt = now
+        pendingKind = if (automatic) "자동" else "수동"
+    }
     fun remainingObservation(now: Long): Long? = pendingAt?.let { it + OBSERVE_AFTER - now }
 }
 

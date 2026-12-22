@@ -2,7 +2,7 @@
 
 **상단바에서 SA · NSA · LTE를 확인하고, 5G SA를 벗어난 뒤 얼마나 지나서 돌아왔는지 기록하는 안드로이드 앱입니다.** 듀얼 SIM에서는 현재 데이터를 쓰는 회선을 따라갑니다.
 
-[**v1.1.0 APK 다운로드**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.0/5G-SA-Check-1.1.0.apk) · [최신 버전과 변경 내역](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
+[**v1.1.1 APK 다운로드**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.1/5G-SA-Check-1.1.1.apk) · [최신 버전과 변경 내역](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
 
 Android 12 이상 · 전화 기능이 있는 기기 · 한국어 · 인터넷 권한 없음
 
@@ -40,10 +40,12 @@ NSA는 LTE를 기반으로 5G NR을 함께 쓸 수 있는 방식입니다. **LTE
 
 - **기본 동작**은 대기 시간이 지나면 한 번 알리는 것입니다. 자동 재연결은 꺼져 있습니다.
 - **재연결**을 누르면 [Shizuku](https://shizuku.rikka.app/guide/setup/) 권한으로 확인한 회선의 데이터를 잠시 껐다 켭니다. 이후 90초 동안 SA가 관측되는지 확인합니다. 망 선택은 기기와 통신사에 달려 있습니다.
-- **설정 → 재연결 진단**에서 데이터를 끄지 않고 Shizuku 호출, 전화 상태 변경 권한, 데이터 SIM과 연결 경로를 확인할 수 있습니다.
+- **설정 → 재연결 진단**에서 데이터를 끄지 않고 Shizuku 호출, 전화 상태 변경 권한, 데이터 SIM, 연결 경로와 자동 시도 보류 사유를 확인합니다. 밴드 기록을 켜면 단말이 제공하는 접속 밴드도 표시합니다.
 - **VPN 사용 중 재연결 허용**은 기본값이 꺼짐입니다. 켜면 모바일 데이터 위에서 동작하는 VPN에도 적용됩니다. Wi-Fi·복수 경로·유선 연결에서는 보류하며, VPN의 실제 경로가 보이지 않을 때는 수동 확인만 가능합니다.
 
 **재연결 중에는 VPN, 게임, 다운로드, 핫스팟이 끊길 수 있습니다.** 자동 재연결을 켜면 15초 전에 알립니다. 알림을 눌러 건너뛸 수 있습니다. [자동 재연결 조건과 문제 해결](docs/GUIDE.md#재연결이-안-될-때)
+
+90초 뒤에도 NSA·LTE라면 **비행기 모드 설정**을 열 수 있습니다. 전환은 사용자가 직접 합니다. 비행기 모드가 켜지면 데이터 재연결 결과 확인을 멈추고, 해제 뒤 90초 안에 SA가 관측되는지 따로 집계합니다. [왜 데이터 재연결과 비행기 모드의 결과가 다를까요?](docs/NETWORK.md)
 
 <p align="center">
   <img src="docs/screens/lte.png" width="31%" alt="LTE B42에 머문 시간과 재연결 버튼">

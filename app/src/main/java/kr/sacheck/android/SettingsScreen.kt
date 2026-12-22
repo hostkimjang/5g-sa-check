@@ -118,7 +118,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     }
     val info = right.card()
     info.label("측정과 개인정보", 17, ink, 700)
-    info.label("통신사 5G 표시는 실제 5G 보조 연결과 다를 수 있어요. 이 앱은 SA 등록을 확인하며, 슬라이싱이나 부스터 적용 여부는 알 수 없습니다.", 14, muted, top = 11)
+    info.label("안드로이드의 데이터 망 유형으로 SA를 판정해요. 5G 아이콘만으로는 보조 셀 연결, 슬라이싱이나 부스터 적용 여부를 확인할 수 없어요.", 14, muted, top = 11)
     info.label("회선별 모드, 선택한 밴드 기록과 변경 시각을 최근 30일 범위로 기기에 보관합니다. 전화번호, 좌표와 기지국 ID는 저장하지 않아요.", 14, muted, top = 10)
     info.setting("통계 및 기록 삭제", tint = danger) {
         dialog("모든 회선 기록을 삭제할까요?", "통계와 최근 기록은 복구할 수 없습니다. 재연결 안전 한도와 설정은 유지합니다.", "삭제") {

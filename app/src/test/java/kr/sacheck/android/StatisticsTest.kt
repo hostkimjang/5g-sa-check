@@ -85,6 +85,28 @@ class StatisticsTest {
         assertEquals(1, s.auto)
     }
 
+    @Test fun distinguishDataOnlyFlightAndLegacyResultsWithoutDoubleCounting() {
+        val s = Stats(0, MINUTE, a.id, seoul)
+        fun note(event: Event) = s.add(Record(a, 20_000, event))
+        note(Event(EventType.INTERRUPTED, Mode.AIRPLANE))
+        note(Event(EventType.AIRPLANE_SA, Mode.SA, 3500))
+        val old = Event(EventType.RECOVERED, Mode.SA, 20_000)
+        val adjusted = old.afterRecordedFlight()
+        assertFalse(adjusted.description().contains("20초"))
+        assertFalse(adjusted.description().contains("1초 미만"))
+        assertTrue(Event(EventType.AIRPLANE_SA, Mode.SA, 890).description().contains("1초 미만"))
+        assertTrue(Event(EventType.RECOVERED, Mode.SA, 1000).description().endsWith("1초"))
+        note(adjusted)
+        assertEquals(0, s.recovered)
+        assertEquals(2, s.interrupted)
+        assertEquals(2, s.afterAirplane)
+        note(old)
+        assertEquals(1, s.recovered)
+        note(Event(EventType.STILL_LOW, Mode.LTE).afterRecordedFlight())
+        assertEquals(0, s.stayed)
+        assertEquals(3, s.interrupted)
+    }
+
     @Test fun emptyAndCrossBoundaryEventsAreNotAddedTwice() {
         val s = Stats(1000, 5000, null)
         s.add(Record(a, 999, Event(EventType.AUTO, Mode.LTE)))

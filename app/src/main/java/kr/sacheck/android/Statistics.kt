@@ -44,6 +44,8 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
     var auto = 0
     var manual = 0
     var recovered = 0
+    var interrupted = 0
+    var afterAirplane = 0
     var failed = 0
     var stayed = 0
     var unverified = 0
@@ -117,11 +119,22 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
             EventType.AUTO -> auto++
             EventType.FAILED -> failed++
             EventType.RECOVERED -> recovered++
+            EventType.INTERRUPTED -> interrupted++
+            EventType.AIRPLANE_SA -> {
+                afterAirplane++
+                if (r.event.duration < 0) interrupted++ // reclassified v1.1.0 result
+            }
             EventType.STILL_LOW -> stayed++
             EventType.UNVERIFIED -> unverified++
             else -> Unit
         }
     }
+}
+
+fun Event.afterRecordedFlight(): Event = when (type) {
+    EventType.RECOVERED -> copy(type = EventType.AIRPLANE_SA, duration = -1)
+    EventType.STILL_LOW, EventType.UNVERIFIED -> copy(type = EventType.INTERRUPTED)
+    else -> this
 }
 
 fun Event.description(): String = when (type) {
@@ -138,11 +151,16 @@ fun Event.description(): String = when (type) {
     EventType.MANUAL -> "수동 재연결 시도"
     EventType.TOGGLED -> "데이터 다시 켬 · SA 확인 시작"
     EventType.FAILED -> "재연결 실패 · $note"
-    EventType.RECOVERED -> "재연결 후 SA 확인 · ${formatDuration(duration)}"
-    EventType.STILL_LOW -> "90초 후에도 ${mode.mark}"
+    EventType.RECOVERED -> "${note.ifBlank { "데이터" }} 재연결 뒤 SA 관측 · ${observationDelay(duration)}"
+    EventType.STILL_LOW -> "${note.ifBlank { "데이터" }} 재연결 90초 뒤에도 ${mode.mark}"
+    EventType.INTERRUPTED -> "비행기 모드로 데이터 재연결 결과 확인 중단"
+    EventType.AIRPLANE_SA -> "비행기 모드 해제 뒤 SA 관측" +
+        if (duration < 0) "" else " · ${observationDelay(duration)}"
     EventType.UNVERIFIED -> "재연결 결과 확인 불가"
     EventType.SKIPPED -> "재연결 건너뜀"
 }
+
+private fun observationDelay(ms: Long) = if (ms < 1000) "1초 미만" else formatDuration(ms)
 
 fun formatDuration(ms: Long): String {
     val sec = ms.coerceAtLeast(0L) / 1000

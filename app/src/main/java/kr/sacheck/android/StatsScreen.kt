@@ -126,11 +126,13 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
         pair("최장 NSA·LTE 지속 시간", if (s.longestLow > 0) formatDuration(s.longestLow) else "—")
         recovery.divider(16)
         pair("앱 재연결 시도", "자동 ${s.auto}회  ·  수동 ${s.manual}회")
-        pair("재연결 후 90초 내 SA 확인", "${s.recovered}회")
+        pair("데이터 재연결 후 90초 내 SA", "${s.recovered}회")
+        if (s.interrupted > 0) pair("비행기 모드로 확인 중단", "${s.interrupted}회")
+        if (s.afterAirplane > 0) pair("비행기 모드 해제 후 90초 내 SA", "${s.afterAirplane}회")
         if (s.failed + s.stayed + s.unverified > 0) {
             recovery.label("실행 실패 ${s.failed}회  ·  미복귀 ${s.stayed}회  ·  확인 불가 ${s.unverified}회", 13, muted, top = 10)
         }
-        recovery.label("이탈과 복귀는 각각 발생한 시점에 집계해요. 재연결 후 SA가 관측돼도 자연 복귀일 수 있어요.", 13, muted, top = 14)
+        recovery.label("비행기 모드를 켜면 데이터 재연결 결과 확인을 멈춰요. SA 관측 횟수에는 이동 중 자연 복귀도 포함될 수 있어요.", 13, muted, top = 14)
         if (s.recent.isNotEmpty()) history(right, s.recent, "최근 기록")
     }
 }

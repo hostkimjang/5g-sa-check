@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.pm.PackageManager
+import android.database.sqlite.SQLiteDatabase
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
@@ -46,6 +47,17 @@ class StatusTest {
         assertNotEquals(normal.contentIntent, pending.contentIntent)
     }
 
+    @Test fun aMissCanOpenFlightSettingsButNeverIssuesAFlightCommand() {
+        val alerts = Alerts(ctx)
+        val note = alerts.ongoing(Reading(mode = Mode.LTE), "90초 후에도 LTE",
+            alert = true, offerFlightSettings = true)
+        assertEquals("비행기 모드 설정", note.actions.first().title.toString())
+        assertTrue(note.actions.first().actionIntent.isActivity)
+        assertTrue(note.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().contains("두 SIM"))
+        val sa = alerts.ongoing(Reading(mode = Mode.SA), "실시간 감지 중", offerFlightSettings = true)
+        assertFalse(sa.actions.any { it.title.toString().contains("비행기") })
+    }
+
     @Test fun hardwareReportValuesMapToTheExpectedRadio() {
         assertEquals(Rat.NR, TelephonyManager.NETWORK_TYPE_NR.rat())
         assertEquals(Rat.LTE, TelephonyManager.NETWORK_TYPE_LTE.rat())
@@ -76,6 +88,27 @@ class StatusTest {
                 path(vpn, NetworkCapabilities.TRANSPORT_ETHERNET))) {
             assertFalse(route.canOptIn)
             assertNotNull(mobile.copy(route = route).blocked(1, true, automatic = false))
+        }
+    }
+
+    @Test fun oldFlightCorrectionsOnlyMatchTheSameSimInsideTheObservationWindow() {
+        SQLiteDatabase.create(null as SQLiteDatabase.CursorFactory?).use { db ->
+            Journal.get(ctx).onCreate(db)
+            fun add(sim: Int, at: Long, type: String, mode: String, duration: Long = 0, note: String = "") {
+                db.execSQL("INSERT INTO events VALUES(?,?,?,?,?,?,?)",
+                    arrayOf<Any>(sim, "SIM $sim", at, type, mode, duration, note))
+            }
+            add(1, 8_000, "MODE", "AIRPLANE")
+            add(1, 11_000, "RECOVERED", "SA", 4000)
+            add(2, 12_000, "RECOVERED", "SA", 5000)
+            add(1, 13_000, "RECOVERED", "SA", 1000)
+            add(1, 14_000, "RECOVERED", "SA", 7000, "자동")
+            add(1, 15_000, "STILL_LOW", "LTE", 9000)
+            db.rawQuery(Journal.EVENTS_IN_RANGE, arrayOf("10000", "16000")).use { c ->
+                val flags = mutableListOf<Int>()
+                while (c.moveToNext()) flags.add(c.getInt(7))
+                assertEquals(listOf(1, 0, 0, 0, 1), flags)
+            }
         }
     }
 

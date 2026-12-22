@@ -100,11 +100,12 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                             c.getLong(3), c.getLong(4), c.getString(5)))
                     }
                 }
-                db.rawQuery("SELECT * FROM events WHERE at BETWEEN ? AND ? ORDER BY at DESC, rowid DESC", range).use { c ->
+                db.rawQuery(EVENTS_IN_RANGE, range).use { c ->
                     while (c.moveToNext()) {
+                        val event = Event(EventType.valueOf(c.getString(3)), Mode.valueOf(c.getString(4)),
+                            c.getLong(5), c.getString(6))
                         stats.add(Record(Line(c.getInt(0), c.getString(1)), c.getLong(2),
-                            Event(EventType.valueOf(c.getString(3)), Mode.valueOf(c.getString(4)),
-                                c.getLong(5), c.getString(6))))
+                            if (c.getInt(7) == 1) event.afterRecordedFlight() else event))
                     }
                 }
                 main.post { done(stats) }
@@ -134,6 +135,17 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
     }
 
     companion object {
+        // Pre-fix result rows did not include a manual/automatic marker in note. Correct only
+        // when this SIM has a recorded airplane event inside that exact observation interval.
+        // Read across midnight without rewriting the old history or inventing an exit time.
+        internal const val EVENTS_IN_RANGE = """
+            SELECT e.*, CASE WHEN e.note = '' AND e.type IN ('RECOVERED','STILL_LOW','UNVERIFIED')
+                AND e.duration BETWEEN 0 AND 100000 THEN EXISTS (
+                    SELECT 1 FROM events f WHERE f.at BETWEEN e.at - e.duration AND e.at
+                    AND f.sub = e.sub AND f.type = 'MODE' AND f.mode = 'AIRPLANE'
+                ) ELSE 0 END
+            FROM events e WHERE e.at BETWEEN ? AND ? ORDER BY e.at DESC, e.rowid DESC
+        """
         private var shared: Journal? = null
         @Synchronized fun get(context: Context): Journal = shared ?: Journal(context.applicationContext)
             .also { shared = it }

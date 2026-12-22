@@ -1,6 +1,8 @@
 package kr.sacheck.android
 
+import android.content.Intent
 import android.graphics.Color
+import android.provider.Settings
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -50,6 +52,12 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
                     card.label("연결이 잠시 끊깁니다. 원하지 않으면 건너뛰세요.", 14, muted, top = 5)
                 }
                 else -> card.label(state.feedback, 15, ink, 550)
+            }
+            if (state.offerFlightSettings && low && !state.cycling && prefs.pendingRestore < 0) {
+                card.label("비행기 모드를 직접 켰다 끄면 다시 망을 찾습니다. 두 SIM의 통화와 데이터가 모두 끊길 수 있어요.", 14, muted, top = 8)
+                card.put(action("비행기 모드 설정", Glyph.SETTINGS) {
+                    open(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS))
+                }, top = 12)
             }
         }
         val detail = left.card()

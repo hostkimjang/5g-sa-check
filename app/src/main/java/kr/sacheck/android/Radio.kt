@@ -79,7 +79,11 @@ fun Context.guard(tm: TelephonyManager, route: Route): Guard {
 
 /** All telephony callbacks are serialized on the main looper. Never reuse a display hint across SIMs. */
 @SuppressLint("MissingPermission")
-class Radio(private val ctx: Context, private val changed: () -> Unit) {
+class Radio(
+    private val ctx: Context,
+    private val flightChanged: () -> Unit,
+    private val changed: () -> Unit
+) {
     private val prefs = Options(ctx)
     private val bandMonitor = BandMonitor(ctx, changed)
     var bandsEnabled = false
@@ -104,7 +108,9 @@ class Radio(private val ctx: Context, private val changed: () -> Unit) {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
     }
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = changed()
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_AIRPLANE_MODE_CHANGED) flightChanged() else changed()
+        }
     }
 
     private inner class LineEvents : TelephonyCallback(),
@@ -150,7 +156,13 @@ class Radio(private val ctx: Context, private val changed: () -> Unit) {
         watched = id
     }
 
-    fun sample(): Reading {
+    fun sample(previous: Line = Line.NONE): Reading {
+        if (ctx.airplane()) {
+            // Keep the last known line for the interruption even if the modem is already off.
+            bandMonitor.stop()
+            return Reading(previous, Mode.AIRPLANE, runCatching { ctx.route() }.getOrDefault(Route.NONE),
+                Mode.AIRPLANE.label, Mode.AIRPLANE.label)
+        }
         val actual = SubscriptionManager.getActiveDataSubscriptionId()
         val id = if (SubscriptionManager.isValidSubscriptionId(actual)) actual
             else SubscriptionManager.getDefaultDataSubscriptionId()
@@ -178,7 +190,7 @@ class Radio(private val ctx: Context, private val changed: () -> Unit) {
         val raw = display?.networkType?.rat() ?: Rat.UNKNOWN
         val mode = classify(true, flight, phone.isDataEnabled, packet, raw, display.badge())
         val reason = when (mode) {
-            Mode.SA -> "데이터 망이 NR로 등록됐어요."
+            Mode.SA -> "안드로이드가 데이터 망을 5G NR로 보고했어요."
             Mode.NSA -> "데이터 망은 LTE이고 통신사 표시는 5G예요. 실제 5G 보조 연결은 다를 수 있어요."
             Mode.LTE -> "데이터 망은 LTE이고 5G 표시가 없어요."
             Mode.UNKNOWN -> "데이터 망과 통신사 표시를 확인하고 있어요."

@@ -19,7 +19,8 @@ data class Live(
     val cycling: Boolean = false,
     val feedback: String = "",
     val running: Boolean = false,
-    val bandSession: Boolean = false
+    val bandSession: Boolean = false,
+    val offerFlightSettings: Boolean = false
 )
 
 class MonitorService : Service() {
@@ -35,6 +36,7 @@ class MonitorService : Service() {
     private var cycling = false
     private var exiting = false
     private var feedback = ""
+    private var offerFlightSettings = false
     private var notice = ""
     private var noticeUntil = 0L
     private var alertOnce = false
@@ -65,7 +67,7 @@ class MonitorService : Service() {
                 promote(false)
                 started = true
                 prefs.monitoring = true
-                val reader = Radio(this) {
+                val reader = Radio(this, flightChanged = { tick() }) {
                     if (!exiting && !main.hasCallbacks(change)) main.postDelayed(change, 350)
                 }
                 radio = reader
@@ -111,23 +113,27 @@ class MonitorService : Service() {
             runCatching { promote(false) }
         }
         val fresh = try {
-            radio?.sample() ?: Reading()
+            radio?.sample(current.line) ?: Reading()
         } catch (_: RuntimeException) {
             Reading(reason = "망 정보를 읽지 못했어요. SIM과 권한을 확인해 주세요.")
         }
         if (fresh.line.id != current.line.id || (fresh.mode != current.mode && !fresh.mode.fallback)) {
             cancelCountdown()
             clearNotice()
-            if (fresh.line.id != current.line.id || fresh.mode == Mode.SA) feedback = ""
+            offerFlightSettings = false
+            if (fresh.line.id != current.line.id || fresh.mode == Mode.SA || fresh.mode == Mode.AIRPLANE) feedback = ""
         }
+        if (current.mode == Mode.AIRPLANE && fresh.mode != Mode.AIRPLANE) feedback = ""
         current = fresh
         val previousLow = tracker.lowSince
         val events = tracker.observe(fresh, now)
+        events.firstOrNull { it.type == EventType.INTERRUPTED }?.let { feedback = it.description() }
         if (tracker.lowSince != null && tracker.lowSince != previousLow) feedback = ""
         journal.track(fresh, events)
         if (fresh.mode == Mode.SA) prefs.releaseHold(fresh.line.id)
         events.lastOrNull { it.type in outcomes }?.let {
             feedback = it.description()
+            offerFlightSettings = it.type == EventType.STILL_LOW && fresh.mode.fallback
             if (prefs.notices) notifyOnce(feedback)
         }
     }
@@ -181,14 +187,15 @@ class MonitorService : Service() {
         val warning = countingFor != null || notice.isNotEmpty()
         val key = "$current$status$warning"
         if (alertOnce || key != previousNotice || (now >= nextRefresh && alerts.needsRefresh())) {
-            alerts.show(alerts.ongoing(current, status, countingFor?.let { deadline }, warning, alertOnce))
+            alerts.show(alerts.ongoing(current, status, countingFor?.let { deadline }, warning, alertOnce,
+                offerFlightSettings && notice.isNotBlank()))
             alertOnce = false
             previousNotice = key
         }
         if (now >= nextRefresh) nextRefresh = now + MINUTE
         live = Live(current, tracker.modeSince, tracker.lowSince, tracker.leftSa,
             tracker.dismissed, countingFor?.let { deadline }, cycling, feedback, true,
-            radio?.bandsEnabled == true)
+            radio?.bandsEnabled == true, offerFlightSettings)
         var next = if (countingFor != null) 1000L else 30_000L
         fun due(ms: Long?) { if (ms != null && ms > 0) next = minOf(next, ms) }
         due(tracker.lowSince?.let { it + wait - now })
@@ -214,14 +221,17 @@ class MonitorService : Service() {
         canAttempt(attempt, automatic)?.let { feedback = it; return }
         clearNotice()
         cycling = true
+        offerFlightSettings = false
         feedback = ""
         val target = attempt.line
+        val flightCount = tracker.flightCount
         var reserved = false
         ShizukuLink(this, target.id, stillAllowed = {
             val fresh = runCatching { radio?.sample() }.getOrNull()
             val validTimer = !automatic || (tracker.line == target.id && !prefs.onHold(target.id) &&
                 tracker.canSchedule(SystemClock.elapsedRealtime(), prefs.waitMinutes * MINUTE, prefs.includeInitial))
-            if (!validTimer || fresh == null || fresh.line.id != target.id || fresh.route != attempt.route ||
+            if (!validTimer || tracker.flightCount != flightCount || fresh == null ||
+                fresh.line.id != target.id || fresh.route != attempt.route ||
                 canAttempt(fresh, automatic) != null) {
                 false
             } else {
@@ -239,11 +249,19 @@ class MonitorService : Service() {
             if (code == CycleResult.VERIFY_DATA) prefs.setAuto(Line.NONE)
             feedback = CycleResult.message(code)
             val success = code == CycleResult.OK
-            val event = Event(if (success) EventType.TOGGLED else EventType.FAILED, attempt.mode, note = feedback)
+            if (success) feedback = (if (automatic) "자동" else "수동") + " 재연결로 데이터를 다시 켰어요. 90초간 SA를 확인합니다."
+            val interrupted = success && (tracker.flightCount != flightCount || airplane())
+            val type = when {
+                interrupted -> EventType.INTERRUPTED
+                success -> EventType.TOGGLED
+                else -> EventType.FAILED
+            }
+            val event = Event(type, attempt.mode, note = feedback)
+            if (interrupted) feedback = event.description()
             journal.track(if (exiting) null else current, listOf(event), target)
             if (!exiting && tracker.line == target.id) {
                 tracker.skip()
-                if (success) tracker.awaitResult(SystemClock.elapsedRealtime())
+                if (success && !interrupted) tracker.awaitResult(SystemClock.elapsedRealtime(), automatic)
             }
             if (exiting && code == CycleResult.VERIFY_DATA) alerts.restoreWarning(feedback)
             else if (!exiting && !success) notifyOnce(feedback)
@@ -303,7 +321,7 @@ class MonitorService : Service() {
         const val TARGET = "target"
         const val ROUTE = "route"
         const val VISIBLE_START = "from_visible_activity"
-        private val outcomes = setOf(EventType.RECOVERED, EventType.STILL_LOW, EventType.UNVERIFIED)
+        private val outcomes = setOf(EventType.RECOVERED, EventType.STILL_LOW, EventType.UNVERIFIED, EventType.AIRPLANE_SA)
         var live: Live = Live()
             private set
     }
