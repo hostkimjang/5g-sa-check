@@ -133,7 +133,15 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
         else requestAuto(r.line.id)
     }
     val budget = prefs.limit()
-    automatic.setting("자동 재연결 간격", "수동 시도를 포함한 마지막 재연결부터 계산해요.",
+    val repeating = prefs.repeatEnabled(prefs.autoId)
+    if (enabled) {
+        automatic.setting("SA 복귀까지 반복", if (repeating)
+            "90초 뒤에도 LTE·NSA면 간격과 하루 한도 안에서 다시 예고해요."
+        else "지금은 한 번 이탈할 때 한 차례만 시도해요.", repeating) {
+            changeRepeat()
+        }
+    }
+    automatic.setting("자동 재연결 간격", "수동 포함 마지막 시도부터 다음 예고까지의 최소 시간이에요.",
         value = "${budget.intervalMinutes}분") { editLimit(AutoLimit.INTERVAL) }
     automatic.setting("하루 최대 횟수", budget.usage,
         value = "${budget.dailyCap}회") { editLimit(AutoLimit.DAILY) }
@@ -142,11 +150,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
             if (prefs.includeInitial) {
                 prefs.includeInitial = false
                 changed()
-            } else dialog("시작부터 NSA·LTE인 경우도 포함",
-                "SA가 지원되지 않는 장소에서도 데이터가 끊길 수 있습니다. SA에 돌아오기 전에는 자동으로 반복하지 않습니다.", "포함") {
-                prefs.includeInitial = true
-                changed()
-            }
+            } else confirmInitial()
         }
     }
     automatic.label("기본 데이터 SIM과 실제 회선이 같을 때만 시도합니다. Wi-Fi, 통화, 로밍 중에는 보류해요. 15초 전 알림에서 취소할 수 있어요.", 13, muted, top = 8)
@@ -182,7 +186,8 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     val info = right.card()
     info.label("측정과 개인정보", 17, ink, 700)
     info.label("안드로이드의 데이터 망 유형으로 SA를 판정해요. 5G 아이콘만으로는 보조 셀 연결, 슬라이싱이나 부스터 적용 여부를 확인할 수 없어요.", 14, muted, top = 11)
-    info.label("최근 30일을 기기에 보관해요. 휴대폰 좌표는 지도용 위치 기록을 켜면 저장돼요. 지도는 OpenStreetMap에 IP 주소와 지도 영역을 보내요. 전파누리 API는 직접 조회할 때만 승인키와 검색 조건을 보내요.", 14, muted, top = 10)
+    info.label("기록은 기기에 30일 보관해요. 접속 셀의 원래 ID는 저장하지 않아요. 지도용 위치 기록을 켜면 좌표를 저장하고, 지도를 열면 OpenStreetMap에 IP 주소와 지도 영역이 전달돼요. 전파누리에는 직접 조회할 때만 승인키와 검색 조건을 보내요.", 14, muted, top = 10)
+    info.label("기지국은 기기 안에서 대조해요. OpenCellID 직접 조회를 선택하고 확인하면 현재 셀의 망·통신사·TAC·ID와 본인 API 키가 한 번 전송돼요.", 14, muted, top = 8)
     info.setting("셀·위치 기록 삭제", "이동 중 신호와 추가한 무선국도 지워요. 밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
     info.setting("통계 및 기록 삭제", tint = danger) {
         eraseRecords(false)

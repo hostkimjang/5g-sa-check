@@ -86,6 +86,27 @@ const val MINUTE = 60_000L
 const val COUNTDOWN = 15_000L
 const val OBSERVE_AFTER = 90_000L
 
+/** Automatic retries require a confirmed 90 s result. Old holds need explicit user consent. */
+enum class AutoHold {
+    NONE, LEGACY, RESUMED, UNVERIFIED, STILL_LOW, SKIPPED;
+
+    fun permits(dismissed: Boolean, repeat: Boolean): Boolean = when (this) {
+        NONE -> !dismissed
+        STILL_LOW, RESUMED -> repeat
+        else -> false
+    }
+
+    // Manual attempts after skipping must not re-enable automation for this episode.
+    fun reserved() = if (this == SKIPPED) SKIPPED else UNVERIFIED
+
+    fun observed(type: EventType): AutoHold = when {
+        this != UNVERIFIED -> this
+        type == EventType.STILL_LOW || type == EventType.RADIO_STILL_LOW ||
+            type == EventType.FLIGHT_STILL_LOW -> STILL_LOW
+        else -> this
+    }
+}
+
 enum class AutoLimit(val key: String, val defaultValue: Int) {
     INTERVAL("auto_interval_minutes", 30),
     DAILY("auto_daily_cap", 3);
@@ -117,7 +138,8 @@ class FallbackTracker {
         private set
     private var lastKnown: Mode? = null
     private var gap: Long? = null
-    private var safeSince: Long? = null
+    var safeSince: Long? = null
+        private set
     private var safeRoute: Route? = null
     private var lostAt: Long? = null
     private var pendingAt: Long? = null
@@ -257,8 +279,9 @@ class FallbackTracker {
     fun markNotified() { notified = true }
     fun remainingSafeWait(now: Long, wait: Long) = safeSince?.let { it + wait - now }
 
-    fun canSchedule(now: Long, wait: Long, includeInitial: Boolean): Boolean =
-        mode.fallback && !dismissed && (leftSa || includeInitial) &&
+    fun canSchedule(now: Long, wait: Long, includeInitial: Boolean,
+                    hold: AutoHold = AutoHold.NONE, repeat: Boolean = false): Boolean =
+        mode.fallback && hold.permits(dismissed, repeat) && (leftSa || includeInitial) &&
             pendingAt == null && !watchFlight && safeSince?.let { now - it >= wait } == true
 
     fun skip() { dismissed = true }
@@ -301,6 +324,9 @@ data class Limit(
         val delay = if (automatic) intervalMinutes * MINUTE else MINUTE
         return (delay - (nowWall - lastTry)).coerceAtLeast(0)
     }
+
+    fun untilWarning(nowWall: Long, safeSince: Long, now: Long, wait: Long): Long =
+        maxOf(remaining(nowWall, true), safeSince + wait - now)
 
     fun blocked(nowWall: Long, automatic: Boolean): String? {
         val left = remaining(nowWall, automatic)

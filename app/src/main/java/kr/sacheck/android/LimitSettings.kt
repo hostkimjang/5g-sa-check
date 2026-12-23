@@ -15,7 +15,7 @@ fun MainActivity.editLimit(setting: AutoLimit) {
     val current = prefs.autoLimit(setting)
     val panel = col().apply { pad(22, 12) }
     val help = if (interval) {
-        "새 자동 시도까지 기다릴 시간이에요. 수동 재연결 뒤에도 적용해요. 같은 시도의 2단계는 이 간격을 기다리지 않아요."
+        "수동 포함 마지막 시도부터 다음 15초 예고까지의 최소 시간이에요. 1분으로 설정해도 진행 중인 90초 관측을 마쳐야 해요. 같은 시도의 2단계는 간격을 적용하지 않아요."
     } else {
         "모든 SIM의 자동 시도를 합산해 자정에 초기화해요. 단계별 재연결은 각 단계가 1회예요. 수동 시도는 제외해요."
     }
@@ -49,7 +49,8 @@ fun MainActivity.editLimit(setting: AutoLimit) {
         }
         choices.put(label, left = if (i == 0) 0 else 6, weight = 1f)
     }
-    panel.label("자주 재연결하면 통신이 여러 번 끊길 수 있어요. SA로 돌아오기 전에는 같은 이탈에 반복하지 않아요.",
+    panel.label(if (prefs.repeatEnabled(prefs.autoId)) "반복이 켜져 있어요. 간격이 짧거나 한도가 높으면 통신이 자주 끊길 수 있어요."
+        else "같은 이탈에서 다시 시도하려면 자동 재연결을 켠 뒤 ‘SA 복귀까지 반복’을 허용하세요.",
         13, muted, top = 14)
     val dialog = AlertDialog.Builder(this).setTitle(title)
         .setView(ScrollView(this).apply { addView(panel) })

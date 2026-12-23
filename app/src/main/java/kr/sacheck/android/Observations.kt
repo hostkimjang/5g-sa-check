@@ -1,6 +1,5 @@
 package kr.sacheck.android
 
-import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -20,7 +19,15 @@ class CellAliases(seed: ByteArray) {
         }
         if (id !in range) return null
         val bytes = mac.doFinal("$rat/$mcc/$mnc/$id".toByteArray())
-        return bytes.take(6).joinToString("") { "%02X".format(Locale.ROOT, it) }
+        // The local tower index may compare many public entries with one historical code.
+        val hex = "0123456789ABCDEF"
+        return buildString(12) {
+            for (i in 0 until 6) {
+                val v = bytes[i].toInt() and 255
+                append(hex[v ushr 4])
+                append(hex[v and 15])
+            }
+        }
     }
 }
 

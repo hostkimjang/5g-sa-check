@@ -13,6 +13,8 @@ import kotlin.math.abs
 /** All writes, live interval accounting and queries share one ordered background queue. */
 class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 5) {
     private val cacheFolder = MapTiles.directory(context)
+    private val towers = TowerDirectory(context.applicationContext)
+    private val towerWorker = Executors.newSingleThreadExecutor()
     private val parks by lazy {
         context.assets.open(PARK_FILE).bufferedReader().useLines { lines -> lines.map(Station::park).toList() }
     }
@@ -161,6 +163,21 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         }
     }
 
+    internal fun towerAt(query: TowerQuery, area: Candidate?, done: (TowerResult) -> Unit) {
+        io.execute {
+            val since = dayStart(System.currentTimeMillis(), 30)
+            val custom = runCatching { StationStore.forCell(readableDatabase, query.visit, since) }.getOrNull()
+            // Historical comparisons can cost more than live ID lookups. Don't stall telephony writes.
+            towerWorker.execute {
+                val match = runCatching { towers.find(query) }.getOrElse {
+                    Lookup(reason = "내장 셀 자료를 읽을 수 없어요.")
+                }
+                val result = resolveTower(query, match, custom, area)
+                main.post { done(result) }
+            }
+        }
+    }
+
     internal fun stations(visit: Observation, area: Candidate?, done: (StationLayer?) -> Unit) {
         io.execute {
             val result = runCatching {
@@ -209,6 +226,7 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                     bandChanges.clear()
                 }
                 val cleared = MapTiles.clearCache(cacheFolder)
+                towerWorker.execute { towers.clear() }
                 unavailable = false
                 main.post { done(cleared) }
             } catch (_: android.database.SQLException) { main.post { done(false) } }

@@ -33,10 +33,12 @@ private fun NetworkRegistrationInfo.registered() =
 private fun CellIdentity.bandCell(secondary: Boolean, at: Long, tags: CellAliases?): BandCell? = when (this) {
     is CellIdentityNr -> BandCell(Rat.NR, bands.toList(), secondary, at,
         tags?.label(Rat.NR, mccString, mncString, nci),
-        if (tags == null) null else nrarfcn.takeIf { it in 0..3_279_165 })
+        if (tags == null) null else nrarfcn.takeIf { it in 0..3_279_165 },
+        reference = if (tags == null) null else CellReference.from(Rat.NR, mccString, mncString, nci, tac, pci))
     is CellIdentityLte -> BandCell(Rat.LTE, bands.toList(), secondary, at,
         tags?.label(Rat.LTE, mccString, mncString, ci.toLong()),
-        if (tags == null) null else earfcn.takeIf { it in 0..262_143 })
+        if (tags == null) null else earfcn.takeIf { it in 0..262_143 },
+        reference = if (tags == null) null else CellReference.from(Rat.LTE, mccString, mncString, ci.toLong(), tac, pci))
     else -> null
 }
 

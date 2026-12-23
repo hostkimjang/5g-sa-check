@@ -48,6 +48,18 @@ internal object StationStore {
         } finally { db.endTransaction() }
     }
 
+    fun forCell(db: SQLiteDatabase, visit: Observation, since: Long): SitePin? {
+        val cell = visit.signal.cell ?: return null
+        val service = visit.signal.siteMask
+        if (cell.length != 12 || service == 0) return null
+        val sql = "SELECT DISTINCT lat,lon FROM stations WHERE added>=? AND source='CSV' " +
+            "AND cell=? AND (mask & ?) != 0 LIMIT 2"
+        return db.rawQuery(sql, arrayOf(since.toString(), cell, service.toString())).use { c ->
+            if (c.count != 1 || !c.moveToFirst()) null
+            else SitePin(Position(c.getInt(0) / 1e6, c.getInt(1) / 1e6, 0, 0), PinSource.UPLOAD)
+        }
+    }
+
     fun layer(db: SQLiteDatabase, visit: Observation, area: Candidate?, since: Long, parks: List<Station>): StationLayer {
         val phone = requireNotNull(visit.point)
         val center = area?.center?.coordinates() ?: phone

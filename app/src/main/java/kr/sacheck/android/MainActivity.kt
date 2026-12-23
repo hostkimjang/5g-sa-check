@@ -236,8 +236,7 @@ class MainActivity : Screen() {
             val label = if (s.waitingSecond) "2단계 판단까지" else "SA 확인 종료까지"
             observingTimer?.text = getString(R.string.observation_remaining, label, seconds)
         }
-        cooldown?.text = prefs.limit().blocked(System.currentTimeMillis(), true)
-            ?: "자동 재연결 조건을 확인하고 있어요."
+        cooldown?.text = reconnectHint()
     }
 
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
@@ -346,7 +345,7 @@ class MainActivity : Screen() {
             Recording.PLACES -> "변경 지점의 위치를 기록할까요?" to
                 "밴드와 셀·채널 기록도 켜요. 감지 중 위치를 주기적으로 받아 첫 관측과 신호 변화 때 휴대폰 좌표와 정확도를 저장해요. 배터리 사용량이 늘 수 있어요.\n\n도로 지도를 열 때만 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요. 관측 좌표와 셀 코드를 직접 보내지 않아요."
             Recording.SURVEY -> "이동 중 신호를 기록할까요?" to
-                "지도용 위치 기록도 켜요. 감지 중 같은 셀에 계속 연결돼 있어도 이동하면 시간·위치·셀 코드와 신호 세기, 제공되는 LTE·5G 시간 조정값(TA)을 저장해요.\n\n이동 경로가 드러날 수 있고 배터리 사용량이 늘 수 있어요. 기록은 기기에 30일간 보관하며 외부 기지국 DB로 보내지 않아요. 끄면 지도용 위치 기록은 유지돼요. 지도에서는 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요."
+                "지도용 위치 기록도 켜요. 이동하면 같은 셀에서도 시간·위치·셀 코드와 신호 세기, 기기가 제공하는 LTE·5G 시간 조정값(TA)을 저장해요.\n\n이동 경로가 드러날 수 있고 배터리 사용량이 늘 수 있어요. 기록은 기기에 30일간 보관해요. 끄면 지도용 위치 기록은 유지돼요. 지도는 OpenStreetMap에 IP와 조회 영역을 보내요. OpenCellID에 현재 셀 ID를 보내는 기능은 별도 동의가 필요해요."
         }
         dialog(title, "$detail\n\n‘앱 사용 중에만 허용’과 ‘정확한 위치’가 필요해요. 실시간 감지 중에는 화면을 닫아도 기록합니다. 최근 30일을 기기에 보관하고 설정에서 끄거나 삭제할 수 있어요.",
             "기록 켜기") { enableRecording(level) }
@@ -412,8 +411,13 @@ class MainActivity : Screen() {
             confirmRadio(reading, vpn)
             return
         }
-        val next = if (prefs.method(reading.line.id) == ReconnectMode.STAGED)
-            "\n\n수동 시도에서는 90초 뒤에도 NSA·LTE일 때 2단계 버튼을 보여 드려요." else ""
+        val next = when {
+            prefs.repeatEnabled(reading.line.id) ->
+                "\n\n90초 뒤에도 LTE·NSA면 설정한 조건에 따라 새 자동 재연결을 예고할 수 있어요."
+            prefs.method(reading.line.id) == ReconnectMode.STAGED ->
+                "\n\n수동 시도에서는 90초 뒤에도 NSA·LTE일 때 2단계 버튼을 보여 드려요."
+            else -> ""
+        }
         dialog("데이터를 다시 연결할까요?",
             "$vpn${reading.line.label}의 모바일 데이터를 잠시 껐다 켭니다. 다운로드, 게임, 핫스팟 연결이 끊길 수 있어요. SA 복귀는 기기와 통신망에 따라 달라집니다.$next", "재연결") {
             command(MonitorService.MANUAL, reading.line.id, reading.route, Step.DATA)

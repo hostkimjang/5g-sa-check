@@ -17,6 +17,14 @@
 
 앱의 도로 지도와 지도 화면 예시에 사용하는 지도 데이터는 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)이며 [ODbL](https://opendatacommons.org/licenses/odbl/)에 따라 제공됩니다. 화면에 표시할 표준 지도 조각을 [OpenStreetMap의 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)에 맞춰 가져옵니다. 지도 조각을 APK에 포함하지 않습니다. 휴대폰에서 기록한 관측점은 앱에서 별도로 표시합니다.
 
+## 국내 셀 자료
+
+[OpenCellID](https://opencellid.org) 셀 자료와 API 조회 결과는 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)에 따라 제공됩니다. [출처 표시 안내](https://docs.opencellid.org/docs/attribution)를 참고하세요. 화면 예시의 셀 좌표에도 같은 출처와 조건이 적용됩니다.
+
+- OpenCellID의 [국가별 월간 자료 사본](https://github.com/NorthveilSystems/treadstone-celldata/releases)에서 2026년 10~12월의 450.csv.gz와 [2024년 5월 전 세계 자료 보존본](https://archive.org/details/cell_towers.csv)을 사용했습니다.
+- Mozilla Location Service의 [마지막 공개 자료 보존본](https://archive.org/details/MLS_Full_Cell_Export_Final)은 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)으로 공개됐습니다. [Mozilla의 셀 자료 다운로드 안내 원본](https://github.com/mozilla/ichnaea/blob/main/ichnaea/content/templates/downloads.pt)을 참고하세요.
+- [가공 스크립트](tools/prepare_cells.py)에서 MCC 450의 LTE·NR 셀을 골라 유효 범위를 확인하고, 같은 망 종류·사업자·지역 코드·셀 ID의 중복을 제거했습니다. 좌표는 소수점 여섯 자리, 갱신일은 일 단위로 저장하고 표본 수는 65,535건까지 표시합니다. [통합한 셀 자료](app/src/main/assets/kr-cells.bin)는 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)으로 배포합니다. 이 조건은 해당 데이터에 적용됩니다.
+
 ## 무선국 자료
 
 한국방송통신전파진흥원(KCA)이 공공데이터포털에 공개한 2024년 8월 1일 자료입니다. 세 페이지 모두 이용허락범위가 ‘제한 없음’으로 표시되어 있습니다.

@@ -1,9 +1,10 @@
 package kr.sacheck.android
 
-/** Raw cellular identifiers never leave BandMonitor. */
+/** A current registration can be shown on screen. Only the installation-specific alias is journalled. */
 data class BandCell(
     val rat: Rat, val numbers: List<Int>, val secondary: Boolean, val at: Long,
-    val alias: String? = null, val channel: Int? = null, val measure: RadioMeasure? = null
+    val alias: String? = null, val channel: Int? = null, val measure: RadioMeasure? = null,
+    val reference: CellReference? = null
 ) {
     val label: String? get() {
         val prefix = when (rat) { Rat.LTE -> "B"; Rat.NR -> "n"; else -> return null }
@@ -14,7 +15,8 @@ data class BandCell(
 
 data class BandReading(
     val active: Boolean = false, val key: String? = null,
-    val alias: String? = null, val channel: Int? = null, val measure: RadioMeasure? = null
+    val alias: String? = null, val channel: Int? = null, val measure: RadioMeasure? = null,
+    val reference: CellReference? = null
 ) {
     val label get() = key?.replace("+", " + ")
     val nrSecondary get() = key?.startsWith("B") == true && key.contains("+n")
@@ -53,7 +55,9 @@ fun servingBands(mode: Mode, cells: List<BandCell>, registration: BandCell?, now
         alias != null && fallback.alias == alias && channel != null && fallback.channel == channel &&
             now - it.at in 0..MEASURE_AGE && it.at == fallback.at
     }
-    return BandReading(true, key, alias, channel, measure)
+    // A separately reported neighbour or a stale callback cannot supply an ID for a new registration.
+    val identity = anchor?.reference?.takeIf { alias != null && anchor.alias == alias && it.rat == rat }
+    return BandReading(true, key, alias, channel, measure, identity)
 }
 
 /** A missing callback during a brief handover does not add fictitious time to either band. */

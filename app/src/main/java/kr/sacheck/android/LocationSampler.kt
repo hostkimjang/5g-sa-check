@@ -16,6 +16,7 @@ class LocationSampler(private val context: Context, private val changed: () -> U
     private var listener: LocationListener? = null
     private var retryAt = 0L
     val active get() = listener != null
+    val measuredAt get() = latest?.let { it.elapsedRealtimeNanos / 1_000_000L }
 
     @SuppressLint("MissingPermission")
     fun update(enabled: Boolean) {

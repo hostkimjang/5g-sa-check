@@ -28,15 +28,28 @@ fun MainActivity.mapForBand(record: Record) {
 fun MainActivity.openMap(trace: Timeline, at: Long = 0L) =
     openMap(trace.start, trace.end, filter, at)
 
-private fun MainActivity.openMap(start: Long, end: Long, sim: Int?, focus: Long) {
+fun MainActivity.openServingMap() {
+    if (!live.running) { startMonitoring(); return }
+    if (prefs.recording < Recording.CELLS) {
+        dialog("접속 기지국을 확인할까요?",
+            "셀과 채널 기록을 켜면 내장 자료와 실시간으로 대조해요. 내 위치와 거리도 보려면 지도용 위치 기록을, LTE 거리 띠도 보려면 이동 중 신호 측정을 켜세요. 설정을 마치고 ‘접속 기지국 보기’를 다시 누르세요.",
+            "기록 설정") { go(2) }
+        return
+    }
+    if (!live.bandSession || !canReadBands()) { resumeBands(); return }
+    openMap(0L, 0L, null, 0L, true)
+}
+
+private fun MainActivity.openMap(start: Long, end: Long, sim: Int?, focus: Long, current: Boolean = false) {
     val launch = {
         startActivity(Intent(this, MapActivity::class.java)
+            .putExtra("serving", current)
             .putExtra("start", start).putExtra("end", end)
             .putExtra("filter", sim ?: -1).putExtra("focus", focus))
     }
     val settings = getSharedPreferences("street_map", android.content.Context.MODE_PRIVATE)
     if (settings.getBoolean("accepted", false)) launch() else dialog("도로 지도를 열까요?",
-        "지도를 볼 때 OpenStreetMap에 IP 주소와 지도 영역이 전달됩니다. 확대할수록 더 좁은 영역을 요청해요. 셀 코드와 관측 좌표는 이 앱에서만 표시합니다.\n\n점은 휴대폰의 관측 위치예요. 점선은 이동 중 측정값으로 추정한 범위이고, 무선국 탭의 번호는 별도 자료의 좌표예요. 실제 접속 기지국과 다를 수 있어요.",
+        "지도를 볼 때 OpenStreetMap에 IP 주소와 지도 영역이 전달돼요. 셀 식별값과 관측 좌표는 지도 요청에 넣지 않아요.\n\n주 셀과 내장 자료를 기기에서 대조해요. 휴대폰 위치와 기지국 추정 좌표를 구분해 표시하며 실제 안테나와 다를 수 있어요.",
         "지도 열기") { settings.edit().putBoolean("accepted", true).apply(); launch() }
 }
 
@@ -47,6 +60,8 @@ class MapActivity : Screen() {
     private lateinit var error: TextView
     private lateinit var header: TextView
     private lateinit var tabs: LinearLayout
+    private lateinit var tower: TowerPanel
+    private val serving by lazy { intent.getBooleanExtra("serving", false) }
     private var offset = 0
     private var index = 0
     private var loading = false
@@ -81,7 +96,7 @@ class MapActivity : Screen() {
             background = shape(faint, 15)
             pad(4, 4)
         }
-        bindTabs()
+        if (serving) tabRow.visibility = View.GONE else bindTabs()
         val body = root.put(if (side) row() else col(), weight = 1f, w = -1, h = 0)
         val box = body.put(FrameLayout(this), weight = 1f, w = if (side) 0 else -1, h = if (side) -1 else 0)
         map = BandMap(this)
@@ -124,6 +139,7 @@ class MapActivity : Screen() {
             }
         }
         box.addView(credit, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
+        val sourceBar = root.put(row()).apply { visibility = View.GONE }
         list = body.put(ScrollView(this), w = if (side) (widthDp * .4f).toInt().coerceIn(250, 390).dp else -1,
             h = if (side) -1 else (resources.configuration.screenHeightDp * .44).toInt().coerceAtMost(360).dp)
         list.setBackgroundColor(surface)
@@ -131,6 +147,13 @@ class MapActivity : Screen() {
         list.addView(details)
         details.label("관측 지점을 불러오고 있어요.", 15, muted)
         setContentView(root)
+        tower = TowerPanel(this, map, details, list, sourceBar)
+        if (serving) {
+            header.text = "접속 기지국"
+            details.removeAllViews()
+            details.label("현재 데이터 회선을 확인하고 있어요.", 14, muted)
+            return
+        }
         val focus = savedInstanceState?.getLong("time") ?: intent.getLongExtra("focus", 0L)
         page = savedInstanceState?.getInt("page") ?: 0
         siteIndex = savedInstanceState?.getInt("site") ?: 0
@@ -176,14 +199,15 @@ class MapActivity : Screen() {
 
     private fun bindTabs() {
         tabs.removeAllViews()
-        listOf("전환 기록", "셀 신호", "무선국").forEachIndexed { i, name ->
+        listOf("전환 기록", "셀 신호", "무선국", "기지국").forEachIndexed { i, name ->
             val selected = page == i
-            val tab = text(name, 15, if (selected) accent else muted, if (selected) 700 else 550)
+            val tab = text(name, if (compact) 13 else 15, if (selected) accent else muted, if (selected) 700 else 550)
             tab.gravity = Gravity.CENTER
             tab.isSelected = selected
             tab.minimumHeight = 42.dp
             tab.tap(if (selected) surface else Color.TRANSPARENT, 12) {
                 if (!selected && !loading && points.isNotEmpty()) {
+                    tower.reset()
                     if (i != 0) showSignal(i) else {
                         page = 0
                         layer = null
@@ -206,7 +230,7 @@ class MapActivity : Screen() {
         page = tab
         loading = true
         bindTabs()
-        header.text = if (page == 2) "무선국 비교" else "셀 신호 지도"
+        header.text = when (page) { 2 -> "무선국 비교"; 3 -> "기지국 추적"; else -> "셀 신호 지도" }
         details.removeAllViews()
         details.label("이 셀의 측정 지점을 모으고 있어요.", 14, muted)
         Journal.get(this).surveyAt(visit, surveyEnd(visit)) { result ->
@@ -216,6 +240,14 @@ class MapActivity : Screen() {
                 if (SurveyKey.from(visit.line, visit.signal) == null) "이 기록에는 주 셀 코드나 채널이 없어 비교할 수 없어요."
                 else "측정 기록을 읽지 못했어요. 잠시 뒤 다시 열어 주세요.")
             survey = data
+            if (page == 3) {
+                val selected = data.samples.getOrNull(sampleIndex) ?: data.samples.minByOrNull {
+                    kotlin.math.abs(it.wall - visit.at)
+                }?.takeIf { kotlin.math.abs(it.wall - visit.at) <= 30_000 &&
+                    it.point.distanceFrom(requireNotNull(visit.point)) <= 100 }
+                tower.history(TowerQuery.historical(visit, selected), data.candidate)
+                return@surveyAt
+            }
             if (page == 2) {
                 loadSites(siteIndex)
                 return@surveyAt
@@ -286,6 +318,7 @@ class MapActivity : Screen() {
     }
 
     private fun highlight(i: Int) {
+        if (page != 1 || loading) return
         val result = survey ?: return
         val v = points[index]
         sampleIndex = i
@@ -300,7 +333,7 @@ class MapActivity : Screen() {
             zone?.powerOnly == true -> "세기 기반 추정"
             zone != null -> "${if (zone.nr) "5G" else "LTE"} 기지국 후보"
             result.samples.isEmpty() -> "측정 지점 없음"
-            else -> "${if (v.signal.mode == Mode.SA) "5G" else "LTE"} 신호  ·  추정 대기"
+            else -> "${if (v.signal.mode == Mode.SA) "5G" else "LTE"} 신호 측정"
         }
         val heading = details.put(row(), top = 3)
         heading.put(text(title, 18, ink, 720), weight = 1f)
@@ -310,6 +343,10 @@ class MapActivity : Screen() {
             gravity = Gravity.CENTER
             tap(soft, 14) { pickCell() }
         }, left = 6)
+        val summary = details.put(text("기지국 좌표 확인 중", 14, accent, 650), top = 4)
+        summary.pad(12, 11)
+        summary.tap(soft, 12) { if (!loading) showSignal(3) }
+        tower.history(TowerQuery.historical(v, reading), zone, summary)
         val need = if (v.signal.mode == Mode.SA) MIN_NR_RANGES else MIN_RANGES
         val counts = "같은 셀 ${result.samples.size}곳  ·  TA ${result.withTa}곳  ·  세기 ${result.withPower}곳"
         if (reading != null) details.label(counts, 13, muted, 500, 5)
@@ -321,7 +358,7 @@ class MapActivity : Screen() {
         val needed = if (byPower) MIN_POWER_POINTS else need
         val collected = if (byPower) result.withPower else result.withTa
         if (reading != null) {
-            val name = if (byPower) "신호 세기" else "거리 단서(TA)"
+            val name = if (byPower) "신호 세기로 위치 추정" else "TA로 위치 추정"
             val status = if (zone == null) "$name  ·  ${collected}곳 측정, 최소 ${needed}곳 필요"
                 else "${if (zone.powerOnly) "주황색" else "보라색"} 점선  ·  반경 약 ${zone.radius}m  ·  ${zone.used}곳 사용"
             guide.label(status, 13, if (zone?.powerOnly == true) alertColor else accent, 680)
@@ -362,7 +399,7 @@ class MapActivity : Screen() {
             option("최강 신호", result.strongest)
             option("다음", i - 1)
         }
-        if (result.samples.isNotEmpty()) details.label("거리 단서가 최소 ${need}곳에 필요해요. TA가 전혀 없으면 세기 ${MIN_POWER_POINTS}곳부터 별도로 비교해요. 지점 수가 충분해도 방향과 값이 맞아야 원이 나타나요.", 13, muted, top = 10)
+        if (result.samples.isNotEmpty()) details.label("이동 측정으로 중심을 추정하려면 거리 단서가 최소 ${need}곳 필요해요. TA가 없으면 세기 ${MIN_POWER_POINTS}곳부터 비교해요. 셀 자료와 일치한 좌표는 한 곳에서도 볼 수 있어요.", 13, muted, top = 10)
         details.label("${whenAt.format(Date(v.at))} 관측과 같은 회선·주 셀·채널에서 그날까지 모은 측정값이에요. 점은 휴대폰 위치예요. 신호가 가장 강한 곳과 기지국 위치는 다를 수 있어요.", 13, muted, top = 8)
         if (v.signal.mode == Mode.NSA)
             details.label("NSA에서는 LTE 주 셀을 비교해요. 5G 보조 셀의 위치는 추정하지 않아요.", 13, muted, top = 6)
@@ -432,8 +469,16 @@ class MapActivity : Screen() {
         outState.putInt("sample", sampleIndex)
         super.onSaveInstanceState(outState)
     }
-    override fun onStart() { super.onStart(); map.resumeTiles() }
-    override fun onStop() { map.pauseTiles(); super.onStop() }
+    override fun onStart() {
+        super.onStart()
+        map.resumeTiles()
+        if (serving) tower.start()
+    }
+    override fun onStop() {
+        if (serving) tower.stop()
+        map.pauseTiles()
+        super.onStop()
+    }
 
     @Deprecated("Activity result API for platform Activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -442,6 +487,7 @@ class MapActivity : Screen() {
     }
 
     override fun onDestroy() {
+        tower.close()
         picker.close()
         stationActions.close()
         super.onDestroy()

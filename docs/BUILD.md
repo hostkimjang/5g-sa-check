@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.5.1 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.5.1)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.6.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.6.0)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.5.1 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.6.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.5.1.apk'
+$apk = '.\5G-SA-Check-1.6.0.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -61,6 +61,40 @@ adb -e shell am instrument -w -e previewNsa true kr.sacheck.android.test/android
 ```
 
 `previewNsa`는 테스트 APK에서 제공하는 모의 입력입니다. NSA 알림을 잠시 띄운 다음 지우며 통계에 쓰지 않습니다. Android 12에서는 알림 권한 부여 명령을 생략합니다. VPN 테스트는 `NetworkRequest`의 전송 유형 조합으로 분기 조건을 확인합니다. 실제 VPN 터널이나 망 설정을 만들지 않습니다.
+
+### 접속 기지국과 과거 지도 시험
+
+아래 명령은 **저장된 사용자 데이터가 없는 테스트 전용 에뮬레이터**에서만 실행하세요. 위 디버그 APK와 테스트 APK를 설치하고 실시간 감지를 멈춘 상태여야 합니다. 지도 타일 요청에는 네트워크가 필요합니다.
+
+```powershell
+adb -e shell pm grant kr.sacheck.android android.permission.READ_PHONE_STATE
+adb -e shell pm grant kr.sacheck.android android.permission.ACCESS_COARSE_LOCATION
+adb -e shell pm grant kr.sacheck.android android.permission.ACCESS_FINE_LOCATION
+adb -e shell cmd location set-location-enabled true
+adb -e shell am instrument -w -e previewNsa true -e previewTower true kr.sacheck.android.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`previewTower`는 에뮬레이터에서만 모의 주 셀과 휴대폰 위치를 사용합니다. 내장 정보와 일치하는 셀에서 미수록 셀로 바꿔 이전 좌표가 사라지는지 확인하고, 감지 중지를 거쳐 과거 기록의 지도 탭도 확인합니다. 시험용 관측·신호 행은 종료 시 삭제합니다. 지도 화면 예시는 테스트 앱 캐시의 `tower-live.png`, `tower-range.png`, `tower-signal.png`, `tower-history.png`로 남습니다. 실제 통신사에 셀을 조회하거나 API 키를 사용하지 않습니다.
+
+## v1.6.0 시험판 확인 범위
+
+- 단위 테스트 115개, Android 16(API 36) 에뮬레이터 계측 테스트 30개를 통과했습니다. Debug·Local·Release 빌드와 Lint에서 오류는 없었습니다. 각 빌드에 기존 경고가 비공개 API 접근 5건, 전화 기능 필수 선언 1건 남았습니다.
+- 압축하지 않은 셀 파일을 APK에서 직접 열어 LTE의 TAC 구분과 32비트를 넘는 NR NCI 조회를 확인했습니다. [접은 화면](screens/tower-live.png)과 [펼친 화면](screens/tower-wide.png) 크기를 각각 1080×2340과 1712×2224로 맞췄습니다. [과거 기록](screens/tower-history.png)에서 같은 설치의 전체 코드로 좌표를 대조했습니다. OpenCellID 외부 조회는 요청 항목과 모의 JSON 응답 검증까지 시험했습니다.
+- Shizuku 13.6.0과 시험 모뎀에서 대기 1분, 간격 1분, 하루 30회, 단계별 재연결과 반복을 켰습니다. 첫 데이터·무선 재시작 뒤 LTE가 이어져 다시 데이터·무선 재시작까지 진행됐고, 두 번째 무선 재시작 때 미리 설정한 NR이 관측된 뒤 중단됐습니다. 자동으로 4회를 썼습니다.
+- 수동 데이터 재연결 90초 뒤 LTE가 유지되자 새 자동 예고가 떴고, 건너뛴 뒤 간격을 넘겨도 실행되지 않았습니다. 비행기 모드 반복 예고 중 모의 전화를 받아 통화하는 동안에는 비행기 모드가 켜지지 않았습니다. 통화를 끝내고 안전 대기 시간을 채운 뒤 다시 예고했습니다.
+- 하루 한도를 9회로 설정하고 8회 사용한 상태에서 단계별 재연결을 실행했습니다. 9회째에 데이터만 재연결했고 LTE가 90초 넘게 이어져도 2단계는 시작하지 않았습니다. 한도를 30회로 올리자 새 예고가 떴고, 건너뛴 뒤에도 9회로 유지됐습니다.
+- 이 시험은 단일 SIM과 모의 망을 사용합니다. 갤럭시 Z 폴드7·One UI 9의 보조 SIM 수신, 실제 통신사망의 SA 선택, VPN 터널의 복구와 공개 자료의 실제 안테나 위치 정확도는 확인하지 않았습니다.
+
+### 국내 셀 자료 재생성
+
+APK 빌드에는 저장소의 `app/src/main/assets/kr-cells.bin`을 그대로 씁니다. [출처와 이용 조건](../THIRD_PARTY_NOTICES.md#국내-셀-자료)을 확인하세요. 가공을 재현하려면 Python 3.10 이상과 공개 보관소에 접근할 수 있는 환경에서 실행하세요. 원본 보관 파일은 합계 약 2.7GB입니다. 전체를 디스크에 쓰지 않고 국내 행만 추립니다.
+
+```powershell
+python tools/prepare_cells.py
+Get-FileHash -Algorithm SHA256 app/src/main/assets/kr-cells.bin
+```
+
+스크립트가 각 원본의 SHA-256과 보관본에서 추린 국내 행의 SHA-256을 확인합니다. 이미 추려 둔 경우 `--source`로 `2026-10.gz`부터 `2026-12.gz`, `ocid-old-450.csv`, `mls-450.csv`가 있는 폴더를 지정합니다. v1.6.0에서는 검증한 입력으로 재생성해 921,505행, 22,116,120바이트와 SHA-256 `92d3539096119ac3aa943907b5c3e4bf313d1a1b7e7cf29f04ab3861d3abc003` 일치를 확인했습니다. 한 행은 빅 엔디언 24바이트로, 망 종류·MNC·셀 ID를 묶은 키, TAC, 위도·경도, 표본 수, 출처별 부호가 붙은 갱신일을 담습니다.
 
 ## v1.5.1 시험판 확인 범위
 

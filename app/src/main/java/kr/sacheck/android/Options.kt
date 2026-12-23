@@ -61,6 +61,7 @@ class Options(ctx: Context) {
             .putString("auto_scope", plan?.takeIf { choice.trial != null }?.let { consent(it, choice) })
             .putBoolean("auto_flight", choice == ReconnectMode.FLIGHT)
             .putBoolean("initial", false)
+            .remove("repeat_auto")
         // Change the method only after explicit data-only consent, in the same edit.
         if (dataOnly && line.id >= 0) edit.putString("method${line.id}", ReconnectMode.DATA.name)
         edit.apply()
@@ -125,10 +126,42 @@ class Options(ctx: Context) {
         confirmed()
     }
 
+    fun repeatEnabled(id: Int) = id >= 0 && autoId == id && p.getBoolean("repeat_auto", false)
+
+    /** Separate opt-in, automatically revoked with the underlying line/method approval. */
+    fun setRepeat(id: Int, enabled: Boolean, resumeLegacy: Boolean = false): Boolean {
+        if (id < 0 || id != autoId || (enabled && pendingRestore >= 0)) return false
+        val edit = p.edit().putBoolean("repeat_auto", enabled)
+        // Earlier versions did not distinguish a skip from a completed trial. Only an
+        // explicit restart of this old hold may remove it. Never clear a current skip.
+        if (enabled && resumeLegacy && holdReason(id) == AutoHold.LEGACY)
+            edit.putString("hold_reason$id", AutoHold.RESUMED.name)
+        edit.apply()
+        return true
+    }
+
     fun onHold(id: Int) = p.getBoolean("hold$id", false)
-    fun hold(id: Int) = p.edit().putBoolean("hold$id", true).apply()
+    fun holdReason(id: Int): AutoHold {
+        if (!onHold(id)) return AutoHold.NONE
+        val value = p.getString("hold_reason$id", null) ?: return AutoHold.LEGACY
+        return when (value) {
+            AutoHold.STILL_LOW.name -> AutoHold.STILL_LOW
+            AutoHold.RESUMED.name -> AutoHold.RESUMED
+            AutoHold.SKIPPED.name -> AutoHold.SKIPPED
+            else -> AutoHold.UNVERIFIED
+        }
+    }
+    fun hold(id: Int, reason: AutoHold) {
+        require(id >= 0 && reason != AutoHold.NONE && reason != AutoHold.LEGACY)
+        p.edit().putBoolean("hold$id", true).putString("hold_reason$id", reason.name).apply()
+    }
+    fun observed(id: Int, type: EventType) {
+        val previous = holdReason(id)
+        val next = previous.observed(type)
+        if (next != previous) hold(id, next)
+    }
     fun releaseHold(id: Int) {
-        if (onHold(id)) p.edit().remove("hold$id").apply()
+        if (onHold(id)) p.edit().remove("hold$id").remove("hold_reason$id").apply()
     }
 
     fun autoLimit(setting: AutoLimit): Int =
@@ -154,6 +187,7 @@ class Options(ctx: Context) {
         val next = p.edit().putLong("last", System.currentTimeMillis())
             .putBoolean("pending_flight", flight)
             .putInt("pending", id).putInt("pending_slot", radioSlot).putBoolean("hold$id", true)
+            .putString("hold_reason$id", holdReason(id).reserved().name)
         if (automatic) next.putInt("tries", budget.attemptsToday + 1)
             .putString("day", day.toString())
         return next.commit()

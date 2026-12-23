@@ -120,35 +120,8 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
                 }
             }
         }
-        if (low) {
-            detail.divider(15)
-            val hint = when {
-                state.cycling -> "해당 회선의 연결이 돌아오는지 확인하고 있어요."
-                state.countdownEnd != null -> "알림 또는 건너뛰기 버튼으로 취소할 수 있어요."
-                state.waitingSecond -> "90초 안에 SA가 보이지 않으면 무선 재시작을 15초 전에 알려 드려요."
-                state.observing -> "결과를 확인하는 동안에는 재연결이 잠시 중지돼요."
-                r.route.canOptIn && !prefs.allowVpn -> "VPN 사용 중 재연결이 꺼져 있어요. 복귀 설정에서 허용할 수 있어요."
-                r.block != null && r.route.vpn -> r.block
-                state.dismissed -> "SA로 복귀할 때까지 자동 시도는 쉬어요."
-                prefs.autoId != r.line.id -> if (prefs.notices) "${prefs.waitMinutes}분 이상 이어지면 한 번 알려드려요."
-                    else "SA 복귀 알림이 꺼져 있어요."
-                !state.leftSa && !prefs.includeInitial -> "SA에서 이탈한 뒤에만 자동으로 시도해요."
-                !alerts.canWarn() -> "재연결 안내 알림을 켜 주세요."
-                trial != null && !prefs.approved(simPlan(r.line.id), choice) ->
-                    "현재 SIM 구성에서 ${choice.label} 자동 사용을 다시 허용하세요."
-                prefs.onHold(r.line.id) -> "SA 복귀 전에는 자동으로 반복하지 않아요."
-                shizukuState() != LinkState.READY -> "Shizuku가 연결되면 자동으로 시도해요."
-                r.block != null -> r.block
-                else -> null
-            }
-            val blocked = if (hint == null) prefs.limit().blocked(System.currentTimeMillis(), true) else null
-            val status = detail.label(hint ?: blocked
-                ?: "안전 조건이 ${prefs.waitMinutes}분간 유지되면 재연결을 예고해요.", 14, muted, top = 13)
-            if (blocked != null) cooldown = status
-            if (r.route.canOptIn && !prefs.allowVpn) {
-                detail.put(action("복귀 설정", Glyph.SETTINGS) { go(2) }, top = 12)
-            }
-        }
+        if (low) reconnectStatus(detail)
+        detail.put(action("접속 기지국 보기", Glyph.PIN) { openServingMap() }, top = 12)
     } else {
         hero.label("5G 모드 확인", 15, mint, 650)
         hero.label("지금 쓰는 망을\n상단바에서", if (compact) 27 else 31, Color.WHITE, 750, top = 18)

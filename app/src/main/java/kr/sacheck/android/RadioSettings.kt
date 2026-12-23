@@ -22,7 +22,7 @@ fun MainActivity.chooseMethod() {
             val description = when (choice) {
                 ReconnectMode.DATA -> "이 SIM의 모바일 데이터만 잠시 껐다 켜요."
                 ReconnectMode.RADIO -> "이 SIM의 무선 전원을 껐다 켜서 망에 다시 등록해요."
-                ReconnectMode.STAGED -> "먼저 데이터를 다시 연결해요. 90초 뒤에도 NSA·LTE라면 자동 모드는 15초 예고 후 무선 전원을 재시작하고, 수동 모드는 2단계 버튼을 보여 줘요."
+                ReconnectMode.STAGED -> "먼저 데이터를 다시 연결해요. 자동 1단계 후 90초 뒤에도 LTE·NSA면 15초 전에 알리고 무선 전원을 재시작해요. 수동 시도 뒤에는 자동으로 2단계에 넘어가지 않아요."
                 ReconnectMode.FLIGHT -> "휴대폰 전체의 비행기 모드를 약 3초간 켰다가 꺼요. 이 회선에서만 실행 조건을 판단하지만 모든 SIM의 연결이 끊깁니다."
             }
             val risk = when (choice) {
@@ -31,7 +31,7 @@ fun MainActivity.chooseMethod() {
                 ReconnectMode.DATA -> ""
                 else -> "\n\n전화·문자·데이터가 잠시 끊기고 보조 SIM도 영향을 받을 수 있어요. 자동 사용 전 이 SIM 구성에서 수동 시험이 필요해요."
             }
-            val consent = if (prefs.autoId == line.id) "\n\n방식을 변경하면 이 회선의 자동 재연결이 꺼져요. 새 방식으로 다시 허용하세요." else ""
+            val consent = if (prefs.autoId == line.id) "\n\n방식을 변경하면 이 회선의 자동 재연결과 반복이 꺼져요. 새 방식으로 다시 허용하세요." else ""
             dialog(choice.label, description + risk + consent, "적용") {
                 if (!live.cycling && live.reading.line.id == line.id) {
                     prefs.setMethod(line.id, choice)
@@ -50,9 +50,10 @@ fun MainActivity.confirmRadio(reading: Reading, vpn: String) {
         "$names 등록 상태도 확인해요. 기기에 따라 보조 SIM도 잠시 끊길 수 있어요."
     }
     val title = if (prefs.tested(plan)) "무선 전원을 재시작할까요?" else "무선 재시작 시험"
+    val repeat = if (prefs.repeatEnabled(id)) "\n\n90초 뒤에도 LTE·NSA면 설정한 조건에 따라 새 자동 재연결을 예고할 수 있어요." else ""
     dialog(title, "${reading.line.label}의 무선 전원을 껐다 켜서 망에 다시 등록해요. 비행기 모드는 변경하지 않아요.\n\n" +
         "전화·문자·데이터·핫스팟이 끊길 수 있습니다. 긴급 연락을 기다리거나 통화 중이라면 취소하세요. $peers\n\n" +
-        "${vpn}복구가 안 되면 SIM 관리자를 확인하거나 휴대폰을 다시 시작하세요. SA 복귀는 보장되지 않아요.",
+        "${vpn}복구가 안 되면 SIM 관리자를 확인하거나 휴대폰을 다시 시작하세요. SA 복귀는 보장되지 않아요.$repeat",
         "한 번 재시작") {
         if (!live.running || live.countdownEnd != null || live.cycling ||
             live.reading.line.id != id || simPlan(id) != plan) {
@@ -72,8 +73,13 @@ fun MainActivity.confirmFlight(reading: Reading, vpn: String) {
         return
     }
     val slots = plan.slots.sortedBy { it.slot }.joinToString(" · ") { "SIM ${it.slot + 1}" }
+    val policy = when {
+        prefs.repeatEnabled(id) -> "90초 뒤에도 LTE·NSA면 설정한 조건에 따라 다시 예고할 수 있어요."
+        prefs.autoId == id -> "이번 시도 후에는 SA에 돌아올 때까지 자동 시도를 쉬어요."
+        else -> "자동 재연결은 따로 허용해야 해요."
+    }
     dialog("비행기 모드 시험", "휴대폰 전체에 적용됩니다. $slots 모두에서 전화·문자·데이터가 잠시 끊깁니다. 중요한 연락을 기다리는 중에는 취소하세요.\n\n" +
-        "${vpn}약 3초 뒤 비행기 모드를 끄고 모든 회선의 망 등록을 확인해요. 자동 재연결은 따로 허용해야 해요. SA 복귀는 보장되지 않아요.\n\n" +
+        "${vpn}약 3초 뒤 비행기 모드를 끄고 모든 회선의 망 등록을 확인해요. $policy SA 복귀는 보장되지 않아요.\n\n" +
         "해제가 안 되면 빠른 설정에서 비행기 모드를 직접 끄세요.", "한 번 켰다 끄기") {
         if (!live.running || live.countdownEnd != null || live.cycling || live.observing ||
             live.reading.line.id != id || simPlan(id) != plan || prefs.method(id) != ReconnectMode.FLIGHT ||
@@ -146,7 +152,7 @@ fun MainActivity.autoConsent(r: Reading, dataOnly: Boolean = false) {
         "\n\n지금처럼 처음부터 LTE·NSA일 때도 시도하려면 허용 후 ‘처음부터 NSA·LTE여도 시도’를 켜세요." else ""
     dialog(title,
         "${lead}SA를 벗어나 NSA·LTE가 ${prefs.waitMinutes}분 이상 지속되면 $what\n\n$risk SA 복귀는 보장되지 않습니다.\n\n" +
-            "이탈당 한 차례, 하루 최대 ${budget.dailyCap}회입니다. 수동 시험도 포함해 마지막 시도 후 ${budget.intervalMinutes}분이 지나야 새로 시도해요. 통화 중에는 보류합니다.$initial",
+            "기본은 이탈당 한 차례, 하루 최대 ${budget.dailyCap}회입니다. 수동 포함 마지막 시도 후 최소 ${budget.intervalMinutes}분 뒤 다음 예고가 가능해요. 통화 중에는 보류해요. 반복은 별도로 허용하세요.$initial",
         authorize) {
         if (live.running && live.reading.line.id == line.id && shizukuState() == LinkState.READY &&
             prefs.method(line.id) == selected && !live.cycling && !repairing && prefs.pendingRestore < 0 &&

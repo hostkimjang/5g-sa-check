@@ -26,9 +26,13 @@ data class Live(
     val waitingSecond: Boolean = false,
     val offerRadio: Boolean = false,
     val locationActive: Boolean = false,
-    val locationReady: Boolean = false
+    val locationReady: Boolean = false,
+    val safeSince: Long? = null,
+    val fix: Position? = null,
+    val fixAt: Long? = null
 ) {
     val observing get() = observationEnd != null
+    override fun toString() = "Live(running=$running, mode=${reading.mode}, locationReady=$locationReady)"
 }
 
 class MonitorService : Service() {
@@ -165,6 +169,7 @@ class MonitorService : Service() {
         journal.track(fresh, events, recording = level, position = locations.snapshot())
         if (fresh.mode == Mode.SA) prefs.releaseHold(fresh.line.id)
         events.lastOrNull { it.type in outcomes }?.let {
+            prefs.observed(fresh.line.id, it.type)
             feedback = it.description()
             offerRadio = it.type == EventType.STILL_LOW && fresh.mode.fallback
             offerFlightSettings = offerRadio || (it.type == EventType.RADIO_STILL_LOW && fresh.mode.fallback)
@@ -211,11 +216,10 @@ class MonitorService : Service() {
             val second = countingStep == Step.SECOND
             // The route can settle slightly after the radio does. Avoid two consecutive
             // sounds when the cancellation prompt will replace a fallback notice shortly.
-            val autoSoon = current.line.id == prefs.autoId && !prefs.onHold(current.line.id) &&
-                tracker.canSchedule(now + 5000, wait, prefs.includeInitial) &&
+            val autoSoon = canSchedule(current.line.id, now + 5000) &&
                 canAttempt(current, true, method.first) == null
             val canAuto = if (second) afterData?.let { canFollowUp(current, it) } == true
-                else autoSoon && tracker.canSchedule(now, wait, prefs.includeInitial)
+                else autoSoon && canSchedule(current.line.id, now)
             val target = countingFor
             when {
                 target != null && (!canAuto || target.id != current.line.id) -> {
@@ -250,32 +254,42 @@ class MonitorService : Service() {
             prefs.recording == Recording.SURVEY -> " · 위치·신호 측정 중"
             else -> " · 위치 기록 중"
         }
-        val key = "$current$status$warning$recording"
+        // Re-evaluate when the user changes repeat consent after the last result.
+        val repeating = prefs.repeatEnabled(current.line.id) &&
+            prefs.holdReason(current.line.id) == AutoHold.STILL_LOW
+        val showFlight = offerFlightSettings && !repeating
+        val key = "$current$status$warning$recording$showFlight"
         if (alertOnce || key != previousNotice || (now >= nextRefresh && alerts.needsRefresh())) {
             val message = status + recording
             alerts.show(alerts.ongoing(current, message, countingFor?.let { deadline }, warning, alertOnce,
-                offerFlightSettings && notice.isNotBlank(), countingStep?.radio == true, countingStep == Step.FLIGHT))
+                showFlight && notice.isNotBlank(), countingStep?.radio == true, countingStep == Step.FLIGHT))
             alertOnce = false
             previousNotice = key
         }
         if (now >= nextRefresh) nextRefresh = now + MINUTE
+        val fix = locations.snapshot()
         live = Live(current, tracker.modeSince, tracker.lowSince, tracker.leftSa,
             tracker.dismissed, countingFor?.let { deadline }, cycling, feedback, true,
-            radio?.bandsEnabled == true, offerFlightSettings, activeStep ?: countingStep ?: observingStep,
-            tracker.remainingObservation(now)?.plus(now), afterData != null, offerRadio,
-            locations.active, locations.snapshot() != null)
+            radio?.bandsEnabled == true, showFlight, activeStep ?: countingStep ?: observingStep,
+            tracker.remainingObservation(now)?.plus(now), afterData != null, offerRadio && !repeating,
+            locations.active, fix != null, tracker.safeSince, fix, if (fix != null) locations.measuredAt else null)
         var next = if (countingFor != null) 1000L else 30_000L
         fun due(ms: Long?) { if (ms != null && ms > 0) next = minOf(next, ms) }
         due(tracker.lowSince?.let { it + wait - now })
         due(tracker.remainingSafeWait(now, wait))
         due(tracker.remainingObservation(now))
         if (!cycling && current.mode.fallback && prefs.autoId == current.line.id &&
-            !tracker.dismissed && !prefs.onHold(current.line.id)) {
+            prefs.holdReason(current.line.id).permits(tracker.dismissed, prefs.repeatEnabled(current.line.id))) {
             due(prefs.limit().remaining(System.currentTimeMillis(), true))
         }
         due(noticeUntil - now)
         main.postDelayed(update, next.coerceAtLeast(250))
     }
+
+    // Recheck the same policy when starting a warning, at its deadline and after binding.
+    private fun canSchedule(id: Int, now: Long) = id >= 0 && tracker.line == id && prefs.autoId == id &&
+        tracker.canSchedule(now, prefs.waitMinutes * MINUTE, prefs.includeInitial,
+            prefs.holdReason(id), prefs.repeatEnabled(id))
 
     private fun schedule(step: Step, now: Long) {
         deadline = now + COUNTDOWN
@@ -361,8 +375,7 @@ class MonitorService : Service() {
             val validTimer = when {
                 !automatic -> true
                 next != null -> fresh != null && canFollowUp(fresh, next)
-                else -> tracker.line == target.id && !prefs.onHold(target.id) &&
-                    tracker.canSchedule(SystemClock.elapsedRealtime(), prefs.waitMinutes * MINUTE, prefs.includeInitial)
+                else -> canSchedule(target.id, SystemClock.elapsedRealtime())
             }
             if (!validTimer || fresh == null ||
                 (next == null && canAttempt(fresh, automatic, step) != null)) {
@@ -400,7 +413,7 @@ class MonitorService : Service() {
             if (automatic && !reserved && !success && tracker.line == target.id && current.mode.fallback) {
                 // An unavailable helper must not start another countdown every 15 seconds.
                 tracker.skip()
-                prefs.hold(target.id)
+                prefs.hold(target.id, AutoHold.UNVERIFIED)
             }
             if (uncertain || (step.needsPlan && reserved && !success && prefs.autoId == target.id))
                 prefs.setAuto(Line.NONE)
@@ -480,9 +493,11 @@ class MonitorService : Service() {
 
     private fun skip() {
         afterData = null
+        offerRadio = false
+        offerFlightSettings = false
         cancelCountdown()
         tracker.skip()
-        prefs.hold(current.line.id)
+        prefs.hold(current.line.id, AutoHold.SKIPPED)
         feedback = "이번 재연결을 건너뛰었어요."
         journal.track(current, listOf(Event(EventType.SKIPPED, current.mode)))
     }

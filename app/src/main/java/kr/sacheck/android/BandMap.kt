@@ -37,6 +37,8 @@ class BandMap(context: Context) : View(context) {
     private var visits = emptyList<Observation>()
     private var points = emptyList<World>()
     private var survey: SurveyResult? = null
+    private var tower: TowerResult? = null
+    private var tracking = false
     private var samples = emptyList<World>()
     private var sitePoints: List<World>? = null
     private var selectedSite = -1
@@ -52,6 +54,8 @@ class BandMap(context: Context) : View(context) {
     private var pinching = false
 
     fun display(list: List<Observation>, index: Int, centerOnPoint: Boolean) {
+        tower = null
+        tracking = false
         sitePoints = null
         survey = null
         samples = emptyList()
@@ -62,6 +66,8 @@ class BandMap(context: Context) : View(context) {
     }
 
     internal fun displaySurvey(result: SurveyResult) {
+        tracking = false
+        tower = null
         sitePoints = null
         survey = result
         samples = result.samples.map { it.point.project() }
@@ -70,11 +76,32 @@ class BandMap(context: Context) : View(context) {
     }
 
     internal fun displaySites(result: SurveyResult, layer: StationLayer, selection: Int) {
+        tracking = false
+        tower = null
         survey = result
         samples = result.samples.map { it.point.project() }
         sitePoints = layer.nearby.map { it.station.point.project() }
         selectedSite = selection
         fit()
+    }
+
+    internal fun displayTower(result: TowerResult?, standalone: Boolean, recenter: Boolean = true) {
+        tracking = standalone
+        tower = result
+        sitePoints = null
+        if (standalone) survey = null
+        if (standalone && result?.pin == null && result?.query?.phone == null) {
+            frame = null
+            requests.clear()
+            removeCallbacks(update)
+            invalidate()
+        } else if (recenter || frame == null) fit() else invalidate()
+    }
+
+    internal fun centerTower() {
+        val p = tower?.pin?.point?.project() ?: return
+        frame = MapFrame(p, 17)
+        layoutTiles()
     }
 
     fun focusSite(i: Int, zoom: Boolean) {
@@ -117,8 +144,9 @@ class BandMap(context: Context) : View(context) {
     }
 
     fun fit() {
-        if (width == 0 || height == 0 || points.isEmpty()) return
+        if (width == 0 || height == 0 || (points.isEmpty() && !tracking)) return
         val shown = when {
+            tracking -> emptyList()
             survey == null -> points
             samples.isEmpty() && sitePoints == null -> listOf(points[focus])
             else -> buildList {
@@ -132,8 +160,9 @@ class BandMap(context: Context) : View(context) {
                     add(it.center.move(delta, delta))
                 }
             }
-        }
-        val detail = survey != null && shown.size > 1
+        } + tower?.bounds().orEmpty()
+        if (shown.isEmpty()) return
+        val detail = (tracking || survey != null) && shown.size > 1
         frame = MapFrame.fit(shown, (width - 116 * d) / tileSize, (height - 140 * d) / tileSize,
             if (detail) MapFrame.MAX_ZOOM else 16)
         layoutTiles()
@@ -182,7 +211,11 @@ class BandMap(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.rgb(230, 237, 236))
-        if (points.isEmpty() || frame == null) return
+        if ((points.isEmpty() && !tracking) || frame == null) {
+            if (tracking) badge(canvas, width/2f, height/2f,
+                if (tower == null) "현재 접속 셀 확인 중" else "표시할 좌표를 기다려요", screen.navy)
+            return
+        }
         pen.color = Color.WHITE
         pen.style = Paint.Style.FILL
         for ((box, key) in requests) {
@@ -197,6 +230,7 @@ class BandMap(context: Context) : View(context) {
                 pen.style = Paint.Style.FILL
             }
         }
+        if (tracking) { tower?.let { drawTower(canvas, it, true) }; return }
         sitePoints?.let { drawSites(canvas, it); return }
         survey?.let { drawSignal(canvas, it); return }
         val selected = visits[focus]
@@ -301,12 +335,13 @@ class BandMap(context: Context) : View(context) {
     private fun drawSignal(canvas: Canvas, result: SurveyResult) {
         val candidate = result.candidate
         drawZone(canvas, candidate)
+        tower?.let { drawTower(canvas, it, false) }
         if (samples.isEmpty()) {
             val x = px(points[focus])
             val y = py(points[focus])
             pen.color = screen.navy
             canvas.drawCircle(x, y, 6*d, pen)
-            badge(canvas, x, y - 26*d, "휴대폰 관측점", screen.navy)
+            badge(canvas, x, y + if (siteAbove(y)) 26*d else -26*d, "휴대폰 관측점", screen.navy)
             return
         }
         for (i in samples.indices) {
@@ -327,7 +362,7 @@ class BandMap(context: Context) : View(context) {
         canvas.drawCircle(x, y, 9.5f*d, pen)
         pen.color = signalColor(reading.dbm)
         canvas.drawCircle(x, y, 7*d, pen)
-        val below = candidate != null && hypot(px(candidate.center)-x, py(candidate.center)-y+34*d) < 56*d
+        val below = siteAbove(y) || candidate != null && hypot(px(candidate.center)-x, py(candidate.center)-y+34*d) < 56*d
         badge(canvas, x, y + (if (below) 34 else -34)*d,
             reading.dbm?.let { "$it dBm" } ?: "TA ${reading.ta ?: reading.nrIndex}", screen.navy)
     }
@@ -345,6 +380,95 @@ class BandMap(context: Context) : View(context) {
         pen.isFakeBoldText = false
     }
 
+    private fun siteAbove(y: Float) = tower?.pin?.point?.let { py(it.project()) <= y } == true
+
+    private fun markerSide(phone: World?, siteY: Float) =
+        if (phone != null && py(phone) < siteY) 1f else -1f
+
+    private fun drawTower(canvas: Canvas, result: TowerResult, standalone: Boolean) {
+        val phone = result.query.phone?.project()
+        val pin = result.pin
+        val mast = pin?.point?.project()
+        val purple = Color.rgb(94, 68, 182)
+        val teal = Color.rgb(0, 117, 106)
+        val indigo = if (pin?.source == PinSource.RELATED) Color.rgb(164, 91, 12) else purple
+        val ring = result.ring
+        pen.style = Paint.Style.FILL
+        if (ring != null && phone != null) {
+            val x = px(phone)
+            val y = py(phone)
+            val inner = ring.phone.copy(accuracy = ring.inner).accuracyPixels(scale)
+            val outer = ring.phone.copy(accuracy = ring.outer).accuracyPixels(scale)
+            pen.color = purple
+            pen.alpha = 58
+            pen.style = Paint.Style.STROKE
+            pen.strokeWidth = maxOf(3*d, outer-inner)
+            canvas.drawCircle(x, y, (inner+outer)/2, pen)
+            pen.pathEffect = dash
+            pen.strokeWidth = 1.8f*d
+            pen.alpha = 234
+            canvas.drawCircle(x, y, (inner+outer)/2, pen)
+            pen.pathEffect = null
+            pen.style = Paint.Style.FILL
+            if (standalone && pin == null && outer > 65*d && y-outer > 20*d)
+                badge(canvas, x, y-outer, ring.label, purple)
+        }
+        if (mast != null && (standalone || pin.source != PinSource.ESTIMATE)) {
+            val x = px(mast)
+            val y = py(mast)
+            if (phone != null) {
+                pen.color = Color.WHITE
+                pen.strokeWidth = 5*d
+                canvas.drawLine(px(phone), py(phone), x, y, pen)
+                pen.color = indigo
+                pen.strokeWidth = 2.7f*d
+                pen.pathEffect = dash
+                canvas.drawLine(px(phone), py(phone), x, y, pen)
+                pen.pathEffect = null
+            }
+            if (standalone && pin.radius != null) {
+                pen.color = indigo
+                pen.alpha = 38
+                canvas.drawCircle(x, y, pin.point.copy(accuracy = pin.radius).accuracyPixels(scale), pen)
+            }
+            // Put the two labels on opposite sides of the actual coordinates, clear of the line.
+            val side = markerSide(phone, y)
+            val cy = y + side * 20*d
+            pen.color = Color.WHITE
+            canvas.drawCircle(x, cy, 17*d, pen)
+            canvas.drawCircle(x, y, 5*d, pen)
+            pen.color = indigo
+            canvas.drawCircle(x, cy, 14.5f*d, pen)
+            pen.strokeWidth = 3*d
+            canvas.drawLine(x, cy, x, y, pen)
+            canvas.drawCircle(x, y, 3.3f*d, pen)
+            pen.color = Color.WHITE
+            pen.strokeWidth = 1.8f*d
+            canvas.drawCircle(x, cy-5*d, 2.25f*d, pen)
+            for (sign in listOf(-1, 1)) canvas.drawLine(x, cy-4*d, x+sign*5*d, cy+8*d, pen)
+            canvas.drawLine(x-3*d, cy+4*d, x+3*d, cy+4*d, pen)
+            pen.style = Paint.Style.STROKE
+            for (a in listOf(143f, -37f))
+                canvas.drawArc(x-7*d, cy-12*d, x+7*d, cy+2*d, a, 74f, false, pen)
+            pen.style = Paint.Style.FILL
+            val name = if (pin.source == PinSource.RELATED) "같은 eNB 후보" else "기지국 추정"
+            badge(canvas, x, y + side * 54*d, name, indigo)
+        }
+        if (phone != null && standalone) {
+            val x = px(phone)
+            val y = py(phone)
+            pen.color = teal
+            pen.alpha = 42
+            canvas.drawCircle(x, y, 18*d, pen)
+            pen.color = Color.WHITE
+            canvas.drawCircle(x, y, 11*d, pen)
+            pen.color = teal
+            canvas.drawCircle(x, y, 8*d, pen)
+            val label = if (result.query.current) "내 위치" else "관측 위치"
+            badge(canvas, x, y + if (mast != null && py(mast) > y) -32*d else 32*d, label, screen.navy)
+        }
+    }
+
     private val touch = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onDoubleTap(e: MotionEvent): Boolean { zoom(1, e.x, e.y); return true }
@@ -355,6 +479,14 @@ class BandMap(context: Context) : View(context) {
         }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (frame == null) return false
+            if (tracking) {
+                val site = tower?.pin?.point?.project()
+                if (site != null) {
+                    val side = markerSide(tower?.query?.phone?.project(), py(site))
+                    if (hypot(px(site)-e.x, py(site)-e.y + side*20*d) <= 30*d) centerTower()
+                }
+                return true
+            }
             sitePoints?.let { sites ->
                 fun distance(i: Int) = hypot(px(sites[i]) - e.x, py(sites[i]) - e.y -
                     (if (i == selectedSite) 22 else 18)*d)

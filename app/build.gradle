@@ -10,13 +10,17 @@ android {
         applicationId = 'kr.sacheck.android'
         minSdk = 31
         targetSdk = 36
-        versionCode = 8
-        versionName = '1.5.1'
+        versionCode = 9
+        versionName = '1.6.0'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
     buildFeatures {
         aidl = true
         buildConfig = true
+    }
+    androidResources {
+        // The cell table is memory-mapped, not copied to the Java heap when opening the map.
+        noCompress += 'bin'
     }
     buildTypes {
         // Personal builds keep the original developer certificate. Sign releases separately.

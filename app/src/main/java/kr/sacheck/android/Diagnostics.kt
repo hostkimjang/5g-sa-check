@@ -38,25 +38,8 @@ fun MainActivity.diagnoseConnection() {
                     r.manualBlock ?: prefs.limit().blocked(System.currentTimeMillis(), false)
                 if (block != null) append("수동  ·  $block\n")
                 if (prefs.autoId == r.line.id && r.line.id >= 0) {
-                    val reason = when {
-                        r.block != null -> r.block
-                        state.cycling -> "재연결 중이에요."
-                        state.countdownEnd != null -> "재연결 예고 중이에요."
-                        state.waitingSecond -> "데이터 재연결 뒤 90초간 SA 관측 중이에요. 이후 2단계가 예고될 수 있어요."
-                        state.observing -> "이전 재연결 결과를 확인하고 있어요."
-                        prefs.flightPending -> "비행기 모드 해제와 모든 SIM 수신을 확인하세요."
-                        prefs.radioPending -> "회선 복구를 확인하세요."
-                        prefs.pendingRestore >= 0 -> "데이터 켜짐을 확인하세요."
-                        mode.trial != null && !prefs.approved(plan, mode) ->
-                            "현재 SIM 구성에서 ${mode.label} 자동 사용을 다시 허용하세요."
-                        link != LinkState.READY -> "Shizuku를 확인하세요."
-                        !alerts.canWarn() -> "재연결 안내 알림을 켜 주세요."
-                        state.dismissed || prefs.onHold(r.line.id) -> "이번 시도는 끝났어요. SA에 돌아올 때까지 다시 시도하지 않아요."
-                        !state.leftSa && !prefs.includeInitial -> "SA 이탈을 기다리고 있어요."
-                        else -> prefs.limit().blocked(System.currentTimeMillis(), true)
-                            ?: "안전 조건이 ${prefs.waitMinutes}분간 유지되면 재연결을 예고해요."
-                    }
-                    append("자동  ·  $reason\n")
+                    val policy = if (prefs.repeatEnabled(r.line.id)) "SA 복귀까지 반복" else "이탈당 한 번"
+                    append("자동  ·  $policy\n${reconnectSummary(state)}\n")
                 } else if (mode.optionalTrial) {
                     append("자동  ·  꺼짐. ${mode.label}을 그대로 허용할 수 있어요. 시험은 선택이에요.\n")
                 } else if (mode.trial != null && !prefs.tested(plan, flight)) {

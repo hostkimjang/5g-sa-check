@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">5G SA 체크</string>
     <string name="countdown">%1$d초 뒤 %2$s</string>
+    <string name="tower_link">%1$s  ›</string>
     <string name="observation_remaining">%1$s %2$d초</string>
     <string name="limit_value">%1$d</string>
     <string name="map_position">밴드 지도 · %1$d/%2$d</string>
