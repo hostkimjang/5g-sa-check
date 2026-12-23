@@ -6,7 +6,10 @@ import java.time.ZoneId
 data class ObservationMark(val at: Long, val lineId: Int, val signal: Signal,
                            val placed: Boolean, val transition: Boolean)
 
-/** One local day, newest first. Merge the journal's periodic five-minute checkpoints. */
+// Keep excluded states distinct even though none of them have a duration group.
+private fun Mode.sameLane(other: Mode) = this == other || (fallback && other.fallback)
+
+/** One local day, newest first. The 5G display alone never starts a new LTE·NSA run. */
 class Timeline(private val from: Long, private val to: Long, day: Long?, private val zone: ZoneId) {
     private var selected = day?.takeIf { it in from..to }
     private val today = dayStart(to, 1, zone)
@@ -36,7 +39,7 @@ class Timeline(private val from: Long, private val to: Long, day: Long?, private
         val b = minOf(exclusiveEnd, span.end, to)
         if (a >= b) return
         val next = entries.lastOrNull()
-        if (next != null && next.line == span.line && next.mode == span.mode &&
+        if (next != null && next.line == span.line && next.mode.sameLane(span.mode) &&
             next.band == span.band && next.start == b) {
             entries[entries.lastIndex] = next.copy(start = a)
         } else if (entries.size < 2880) entries.add(span.copy(start = a, end = b))
@@ -49,7 +52,7 @@ class Timeline(private val from: Long, private val to: Long, day: Long?, private
     fun markAt(time: Long): ObservationMark? {
         val span = entries.getOrNull(at(time)) ?: return null
         return marks.firstOrNull { it.at in span.start..time && it.lineId == span.line.id &&
-            it.signal.mode == span.mode && it.signal.band == span.band }
+            it.signal.mode.sameLane(span.mode) && it.signal.band == span.band }
     }
 
     fun add(observation: Observation) {

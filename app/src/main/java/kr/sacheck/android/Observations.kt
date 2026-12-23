@@ -46,7 +46,9 @@ data class Observation(
         if (cellChanged) add("셀")
         if (bandChanged) add("밴드")
         if (channelChanged) add("채널")
-        if (before != null && before.mode != signal.mode) add("모드")
+        if (before != null && before.mode != signal.mode) {
+            add(if (before.mode.fallback && signal.mode.fallback) "5G 표시" else "모드")
+        }
     }
     val title get() = when {
         before == null -> "첫 관측"

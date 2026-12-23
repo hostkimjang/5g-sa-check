@@ -76,6 +76,43 @@ class StatisticsTest {
     private val a = Line(8, "SIM 1")
     private val b = Line(9, "SIM 2")
 
+    @Test fun durationGroupsCoverEveryCountedModeExactlyOnce() {
+        val mixed = Mode.entries.associateWith { (it.ordinal + 1) * MINUTE }
+        assertEquals(Mode.entries.filter { it.counts }, Mode.entries.filter { it.group != null })
+        assertEquals("LTE·NSA", Mode.LTE.statsLabel)
+        assertEquals(Mode.LTE.group, Mode.NSA.group)
+        assertEquals(Mode.LTE.statsColorMode, Mode.NSA.statsColorMode)
+        for (mode in Mode.entries) {
+            val one = mapOf(mode to MINUTE)
+            assertEquals(listOfNotNull(mode.group), ConnectionGroup.entries.filter { it.duration(one) > 0L })
+        }
+        assertEquals(mixed.filterKeys { it.counts }.values.sum(), ConnectionGroup.entries.sumOf { it.duration(mixed) })
+        assertEquals(0L, ConnectionGroup.LTE_NSA.duration(emptyMap()))
+    }
+
+    @Test fun oldLteAndNsaRowsAreCombinedPerDayWithoutLosingRawModes() {
+        val s = Stats(midnight - 7 * MINUTE, midnight + 9 * MINUTE, a.id, seoul)
+        fun span(mode: Mode, start: Int, end: Int, line: Line = a) =
+            s.add(Segment(line, mode, midnight + start * MINUTE, midnight + end * MINUTE))
+        span(Mode.AIRPLANE, 8, 9)
+        span(Mode.OTHER, 7, 8)
+        span(Mode.SA, 6, 7)
+        span(Mode.LTE, 4, 6)
+        span(Mode.NSA, -2, 4)
+        span(Mode.LTE, -5, -2)
+        // There is only one active data SIM at a time, including before the switch to SIM 1.
+        span(Mode.NSA, -7, -5, b)
+        assertEquals(5 * MINUTE, s.times[Mode.LTE])
+        assertEquals(6 * MINUTE, s.times[Mode.NSA])
+        assertEquals(listOf(5 * MINUTE, 6 * MINUTE), s.daily.values.map(ConnectionGroup.LTE_NSA::duration))
+        assertEquals(11 * MINUTE, s.lteBased)
+        assertEquals(11 * MINUTE, s.longestLow)
+        assertEquals(13 * MINUTE, s.measured)
+        assertEquals(MINUTE, s.excluded)
+        assertEquals(0, s.losses)
+        assertEquals(0, s.returns)
+    }
+
     @Test fun todayIsLocalAndClipsEarlierIntervals() {
         assertEquals(midnight, dayStart(midnight + MINUTE, 1, seoul))
         assertEquals(midnight - 6L * 24 * 60 * MINUTE, dayStart(midnight + MINUTE, 7, seoul))

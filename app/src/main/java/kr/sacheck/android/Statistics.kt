@@ -17,7 +17,28 @@ private const val HISTORY_PAGE_SIZE = 10
 // Copy the currently filtered records once so incoming events cannot shift a page while it is open.
 fun <T> List<T>.historyPages() = take(HISTORY_LIMIT).chunked(HISTORY_PAGE_SIZE)
 
-fun Map<Mode, Long>.lteBased() = (this[Mode.LTE] ?: 0L) + (this[Mode.NSA] ?: 0L)
+/** Duration groups are independent of the carrier's 5G indicator. Keep raw modes in the journal. */
+internal enum class ConnectionGroup(val title: String, val colorMode: Mode) {
+    SA("SA", Mode.SA),
+    LTE_NSA("LTE·NSA", Mode.LTE),
+    OTHER("기타", Mode.OTHER);
+
+    fun duration(times: Map<Mode, Long>): Long = when (this) {
+        SA -> times[Mode.SA] ?: 0L
+        LTE_NSA -> (times[Mode.LTE] ?: 0L) + (times[Mode.NSA] ?: 0L)
+        OTHER -> times[Mode.OTHER] ?: 0L
+    }
+}
+
+internal val Mode.group: ConnectionGroup? get() = when (this) {
+    Mode.SA -> ConnectionGroup.SA
+    Mode.LTE, Mode.NSA -> ConnectionGroup.LTE_NSA
+    Mode.OTHER -> ConnectionGroup.OTHER
+    else -> null
+}
+
+internal val Mode.statsLabel get() = group?.title ?: mark
+internal val Mode.statsColorMode get() = group?.colorMode ?: this
 
 class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneId.systemDefault(),
             val timeline: Timeline? = null) {
@@ -43,7 +64,7 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
         private set
     var bandCovered = 0L
         private set
-    val lteBased get() = times.lteBased()
+    val lteBased get() = ConnectionGroup.LTE_NSA.duration(times)
     val bandEligible get() = (times[Mode.SA] ?: 0L) + lteBased
     val lines = linkedMapOf<Int, Line>()
     var losses = 0
@@ -164,8 +185,8 @@ fun Event.description(): String = when (type) {
     EventType.BAND_CHANGE -> "밴드  $note"
     EventType.MODE -> when (mode) {
         Mode.SA -> "SA · 5G 단독 모드"
-        Mode.NSA -> "NSA · 비단독 모드 추정"
-        Mode.LTE -> "LTE · 4G"
+        Mode.NSA -> "${mode.statsLabel} · 5G 표시 있음"
+        Mode.LTE -> "${mode.statsLabel} · 5G 표시 없음"
         else -> mode.label
     }
     EventType.LOSS -> "SA 이탈"

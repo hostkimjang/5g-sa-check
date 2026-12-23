@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.5.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.5.0)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.5.1 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.5.1)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.5.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.5.1 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.5.0.apk'
+$apk = '.\5G-SA-Check-1.5.1.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -61,6 +61,14 @@ adb -e shell am instrument -w -e previewNsa true kr.sacheck.android.test/android
 ```
 
 `previewNsa`는 테스트 APK에서 제공하는 모의 입력입니다. NSA 알림을 잠시 띄운 다음 지우며 통계에 쓰지 않습니다. Android 12에서는 알림 권한 부여 명령을 생략합니다. VPN 테스트는 `NetworkRequest`의 전송 유형 조합으로 분기 조건을 확인합니다. 실제 VPN 터널이나 망 설정을 만들지 않습니다.
+
+## v1.5.1 시험판 확인 범위
+
+- 단위 테스트 102개와 Android 16(API 36) 에뮬레이터 계측 테스트 24개가 통과했습니다. Debug·Local·Release 빌드와 Lint에서 오류는 없었습니다. 각 변형에 비공개 API 접근 5건과 전화 기능 필수 선언 1건의 기존 경고가 남았습니다.
+- 모의 기록으로 LTE 8시간 16분과 NSA 7시간 20분이 **LTE·NSA 15시간 36분**으로 한 번만 표시되는지 확인했습니다. 홈, 오늘·7일·30일 통계, 날짜별 상세와 회선 필터를 확인했습니다. LTE 또는 NSA만 관측한 경우에도 별도 세부 행은 표시되지 않습니다.
+- [타임라인](screens/timeline.png)에서 같은 SIM의 B3 구간은 5G 표시가 바뀌어도 이어지고, 밴드 조합이나 SIM이 바뀌거나 기록이 끊기면 나뉩니다. 1080×2340과 1712×2224 화면에서 밝은 테마와 어두운 테마, [글자를 키운 화면](screens/timeline-compact.png)을 확인했습니다.
+- 단일 SIM 에뮬레이터와 Shizuku 13.6.0에서 데이터 재연결 뒤 90초간 LTE가 이어지는 조건을 만들었습니다. 두 번째 예고와 무선 재시작 후 미리 지정한 NR로 망에 다시 등록됐습니다. 비행기 모드 예고 중 모의 전화를 받아 통화한 두 번 모두 앱이 실행을 보류했고, 자동 시도 횟수는 늘지 않았습니다.
+- 국내 통신망의 5G 보조 셀 사용 시간, 폴드7 실기기의 듀얼 SIM 수신 보호와 SA 복귀율은 이 시험으로 확인할 수 없습니다.
 
 ## v1.5.0 시험판 확인 범위
 

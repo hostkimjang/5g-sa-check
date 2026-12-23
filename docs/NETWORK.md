@@ -14,6 +14,8 @@
 
 진단 화면의 필드명과 갱신 시점은 제조사·모뎀에 따라 달라질 수 있습니다. [LTE 채널 번호 표](https://www.etsi.org/deliver/etsi_ts/136100_136199/136101/17.12.00_60/ts_136101v171200p.pdf#page=189)와 [NR 밴드 표](https://www.etsi.org/deliver/etsi_ts/138100_138199/13810101/15.22.00_60/ts_13810101v152200p.pdf#page=19)도 별개입니다. 안드로이드의 [NSA 표시 값](https://developer.android.com/reference/android/telephony/TelephonyDisplayInfo#OVERRIDE_NETWORK_TYPE_NR_NSA)은 EN-DC를 지원하는 경우와 실제 보조 셀에 연결된 경우를 모두 포함할 수 있습니다. [AOSP의 NR 상태 설명](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android17-release/telephony/java/android/telephony/NetworkRegistrationInfo.java#165)도 두 상태를 구분합니다.
 
+예를 들어 진단 화면에 `NR_Mode NSA`, `SCG Release`가 함께 나오고 NR 밴드와 채널이 비어 있어도, 앱은 안드로이드의 5G 표시 여부에 따라 LTE 또는 NSA를 표시할 수 있습니다. v1.5.1부터 체류 시간은 어느 쪽이든 **LTE·NSA**에 한 번만 더합니다. 5G 표시만 바뀌면 타임라인의 같은 구간에 포함하며, SA 이탈이나 복귀 횟수를 늘리지 않습니다.
+
 ## 국내 기지국을 지도에서 확인하는 방법
 
 - [한국방송통신전파진흥원 전파누리의 이동통신 무선국 찾기](https://spectrummap.kr/gis/mobile_service.do?menuNo=300480)에서 주변 무선국을 확인할 수 있습니다. 앱에서 이 지도를 여는 링크는 메뉴 번호만 포함합니다. 화면에 보이는 가까운 무선국이 내 휴대폰이 접속한 안테나라고 단정할 수 없습니다.

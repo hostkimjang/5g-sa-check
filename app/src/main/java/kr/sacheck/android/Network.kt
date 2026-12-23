@@ -7,7 +7,7 @@ enum class Badge { FIVE_G, OTHER, MISSING }
 enum class Mode(val mark: String, val label: String, val counts: Boolean = false) {
     SA("SA", "5G 단독 모드", true),
     NSA("NSA", "5G 비단독 모드 · 추정", true),
-    LTE("LTE", "4G LTE", true),
+    LTE("LTE", "LTE 기반 · 5G 표시 없음", true),
     OTHER("기타", "그 외 이동통신망", true),
     UNKNOWN("확인 중", "망 정보를 기다리고 있어요"),
     OFF("꺼짐", "모바일 데이터 꺼짐"),

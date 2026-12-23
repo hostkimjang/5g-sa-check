@@ -2,15 +2,17 @@
 
 **상단바에서 SA · NSA · LTE를 확인하고, 5G SA를 벗어난 뒤 얼마나 지나서 돌아왔는지 기록하는 안드로이드 앱입니다.** 듀얼 SIM에서는 현재 데이터를 쓰는 회선을 따라갑니다.
 
-[**안정판 v1.1.1 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.1/5G-SA-Check-1.1.1.apk) · [**시험판 v1.5.0 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.5.0/5G-SA-Check-1.5.0.apk) · [변경 내역](https://github.com/hostkimjang/5g-sa-check/releases) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
+[**안정판 v1.1.1 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.1/5G-SA-Check-1.1.1.apk) · [**시험판 v1.5.1 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.5.1/5G-SA-Check-1.5.1.apk) · [변경 내역](https://github.com/hostkimjang/5g-sa-check/releases) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
 
 Android 12 이상 · 전화 기능이 있는 기기 · 한국어 · 지도 기능 선택 사용
 
-> **[v1.5.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.5.0)** 에서는 단계별 재연결과 비행기 모드도 수동 시험 없이 자동 사용을 허용할 수 있습니다. 기본값은 꺼짐입니다. **비행기 모드는 모든 SIM의 전화·문자·데이터를 일시 중단합니다.** 셀별 추정 범위와 주변 무선국을 지도에서 비교할 수 있습니다. 설치한 버전은 **설정** 제목 옆에 표시됩니다.
+> **[v1.5.1 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.5.1)** 은 홈과 통계에서 **LTE·NSA** 시간을 한 줄로 보여 줍니다. 기존 기록도 합쳐서 볼 수 있습니다. 상단바의 실시간 SA·NSA·LTE 아이콘은 유지됩니다.
+>
+> 자동 재연결은 기본으로 꺼져 있습니다. 단계별 재연결과 비행기 모드는 방식별로 허용해야 합니다. **비행기 모드는 모든 SIM의 전화·문자·데이터를 일시 중단합니다.**
 
 <p align="center">
   <img src="docs/screens/status.png" width="25%" alt="상단바에 SA가 표시되고 현재 밴드 n41과 오늘의 SA 비율이 보이는 화면">
-  <img src="docs/screens/statistics.png" width="41%" alt="넓은 화면의 다크 모드 통계. LTE 기반 시간, 밴드별 시간, SA 이탈과 복귀 기록">
+  <img src="docs/screens/statistics.png" width="41%" alt="넓은 화면의 다크 모드 통계. SA와 LTE·NSA 체류 시간, 날짜별 연결 비율과 타임라인">
   <img src="docs/screens/notification.png" width="25%" alt="네트워크 모드 SA 알림과 데이터 설정, 감지 중지 버튼">
 </p>
 
@@ -29,13 +31,13 @@ Android 12 이상 · 전화 기능이 있는 기기 · 한국어 · 지도 기�
 ## 이동하면서 접속 망이 바뀐 지점 보기
 
 1. **설정 → 주파수 밴드 → 지도용 위치 기록**을 켭니다. 밴드와 접속 셀·채널도 함께 기록합니다. 위치를 남기지 않으려면 **접속 셀·채널 기록**까지만 켜세요.
-2. **통계 → 연결 타임라인**에서 시간대별 SA·NSA·LTE 막대와 셀·채널 변경점을 누릅니다. 같은 밴드에서 접속 셀만 바뀌거나 같은 셀에서 밴드 조합이 바뀔 수 있습니다.
+2. **통계 → 연결 타임라인**에서 SA나 LTE·NSA 막대와 셀·채널 변경점을 누릅니다. 같은 밴드에서 접속 셀만 바뀌거나 같은 셀에서 밴드 조합이 바뀔 수 있습니다.
 3. **셀·채널 이력**에서 지도 핀이 있는 기록을 누르거나 **밴드 지도**를 엽니다. 같은 장소에서 여러 번 전환됐다면 **이전**과 **다음**을 눌러 비교하세요. 점은 휴대폰이 신호를 관측한 위치입니다. 기지국의 실제 위치는 알 수 없습니다.
 4. **설정 → 주파수 밴드 → 이동 중 신호 측정**을 켜면 같은 셀에 머무는 동안에도 측정합니다. **밴드 지도 → 셀 신호 → 셀 목록**에서 후보 범위가 나온 셀을 먼저 볼 수 있습니다. [측정 조건과 지도 읽는 법](docs/GUIDE.md#셀-신호와-기지국-후보)
 5. **무선국**을 누르면 같은 망 종류의 주변 좌표를 볼 수 있습니다. 한국방송통신전파진흥원의 2024년 8월 국립·도립·군립공원 자료를 기본으로 제공합니다. 도심 등 자료가 없는 지역에서는 지도에 직접 표시하거나 좌표 파일을 가져오세요. [자료 범위와 비교 방법](docs/GUIDE.md#무선국-비교)
 
 <p align="center">
-  <img src="docs/screens/timeline.png" width="47%" alt="시간대별 SA, NSA, LTE 연결과 주 접속 셀 변경점을 표시한 화면">
+  <img src="docs/screens/timeline.png" width="47%" alt="시간대별 SA와 LTE·NSA 연결, 주 접속 셀 변경점을 표시한 화면">
   <img src="docs/screens/band-map.png" width="47%" alt="도로 지도에서 관측 지점을 선택해 이전과 이후의 밴드, 셀, 채널을 비교하는 화면">
 </p>
 
@@ -52,7 +54,7 @@ Android 12 이상 · 전화 기능이 있는 기기 · 한국어 · 지도 기�
 
 ## NSA 시간은 어디에 들어가나요?
 
-NSA는 LTE를 기반으로 5G NR을 함께 쓸 수 있는 방식입니다. **LTE 기반** 합계 아래에 **NSA 추정**과 **LTE 표시**를 나눠 보여줍니다. 예를 들어 NSA 10분과 LTE 20분이면 LTE 기반은 30분입니다. 합계를 다시 더하지 않습니다.
+NSA는 LTE를 기반으로 5G NR을 함께 쓸 수 있는 방식입니다. 안드로이드의 5G 표시만으로는 NR 보조 셀을 실제로 사용한 시간을 알기 어렵습니다. 그래서 **오늘의 연결**, **모드별 체류 시간**, **날짜별 연결 비율**과 **연결 타임라인**에서는 두 시간을 **LTE·NSA**로 합칩니다. 예를 들어 상단바에 NSA가 10분, LTE가 20분 보였다면 통계에 LTE·NSA 30분으로 한 번만 집계됩니다. 같은 SIM과 밴드에서 표시만 바뀌어도 타임라인의 막대는 이어집니다.
 
 | 상단바 | 앱의 판정 기준 |
 | --- | --- |
@@ -102,7 +104,7 @@ v1.3.0부터 **설정 → 재연결**에서 **자동 재연결 간격**과 **하
 
 <p align="center">
   <img src="docs/screens/lte.png" width="31%" alt="LTE B42에 머문 시간과 재연결 버튼">
-  <img src="docs/screens/band-history.png" width="31%" alt="B42에서 n41로 변경된 시각과 회선별 이력">
+  <img src="docs/screens/band-history.png" width="31%" alt="B3·B8·n78 밴드가 바뀐 시각과 회선별 이력">
   <img src="docs/screens/settings.png" width="31%" alt="재연결 방식, VPN 보호, 자동 재연결 간격과 오늘 남은 횟수">
 </p>
 

@@ -18,57 +18,73 @@ private class TimePlot(context: Context) : View(context) {
     lateinit var trace: Timeline
     lateinit var select: (Long) -> Unit
     private val d = resources.displayMetrics.density
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val modes = listOf(Mode.SA, Mode.NSA, Mode.LTE)
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 12 * d * resources.configuration.fontScale.coerceAtMost(1.25f)
+    }
+    private val lanes by lazy {
+        ConnectionGroup.entries.filter { group ->
+            group != ConnectionGroup.OTHER || trace.runs.any { it.mode.group == group }
+        }
+    }
+    private val bottom get() = (5 + lanes.size * 30) * d
+    val plotHeight get() = (bottom + 28 * d).toInt()
     private val first get() = trace.runs.last().start
     private val last get() = trace.runs.first().end
     private val ticks by lazy {
         val axis = SimpleDateFormat(if (last - first < 10*MINUTE) "HH:mm:ss" else "HH:mm", Locale.KOREA)
         (0..2).map { axis.format(Date(first + (last-first)*it/2)) }
     }
-    private val begin = 40*d
+    private val begin by lazy {
+        p.isFakeBoldText = true
+        lanes.maxOf { p.measureText(it.title) } + 10*d
+    }
     private val length get() = (width - begin - 7*d).coerceAtLeast(d)
     private fun x(t: Long) = begin + (t-first).toDouble().div((last-first).coerceAtLeast(1)).toFloat()*length
     var time = 0L
         set(value) { field = value; invalidate() }
 
     override fun onDraw(canvas: Canvas) {
-        p.textSize = 12 * d * resources.configuration.fontScale.coerceAtMost(1.25f)
         p.textAlign = Paint.Align.LEFT
         p.isFakeBoldText = true
-        for ((lane, mode) in modes.withIndex()) {
+        for ((lane, group) in lanes.withIndex()) {
             val y = (19 + lane*30)*d
             p.color = screen.muted
-            canvas.drawText(mode.mark, 0f, y-(p.ascent()+p.descent())/2, p)
+            canvas.drawText(group.title, 0f, y-(p.ascent()+p.descent())/2, p)
             p.color = screen.faint
             canvas.drawRoundRect(begin, y-9*d, begin+length, y+9*d, 4*d, 4*d, p)
         }
         p.strokeWidth = d
         p.isFakeBoldText = false
+        val roomForMiddle = length >= 3 * p.measureText(ticks.first()) + 12*d
         ticks.forEachIndexed { i, stamp ->
             val a = begin + length*i/2
             p.color = screen.faint
-            canvas.drawLine(a, 5*d, a, 96*d, p)
+            canvas.drawLine(a, 5*d, a, bottom, p)
+            if (i == 1 && !roomForMiddle) return@forEachIndexed
             p.color = screen.muted
             p.textAlign = listOf(Paint.Align.LEFT, Paint.Align.CENTER, Paint.Align.RIGHT)[i]
-            canvas.drawText(stamp, a, 112*d, p)
+            canvas.drawText(stamp, a, bottom + 17*d, p)
         }
         p.textAlign = Paint.Align.CENTER
+        val pos = x(time).coerceIn(begin, begin+length)
         for (r in trace.runs.asReversed()) {
-            val lane = modes.indexOf(r.mode)
+            val group = r.mode.group ?: continue
+            val lane = lanes.indexOf(group)
             if (lane < 0) continue
             val a = x(r.start)
             val b = x(r.end)
             val y = (19 + lane*30)*d
             val span = (b-a).coerceAtLeast(1.3f*d)
             val radius = minOf(4*d, span/4)
-            p.color = screen.markColor(r.mode)
+            p.color = screen.markColor(group.colorMode)
             canvas.drawRoundRect(a, y-9*d, a+span-.5f*d, y+9*d, radius, radius, p)
             val label = r.band ?: continue
-            if (span > p.measureText(label)+14*d) {
-                p.color = if (!screen.dark && r.mode != Mode.LTE) android.graphics.Color.WHITE else screen.navy
+            val margin = p.measureText(label)/2 + 7*d
+            val center = (a+b)/2
+            if (span > 2*margin && abs(center-pos) > margin) {
+                p.color = if (!screen.dark && group == ConnectionGroup.SA) android.graphics.Color.WHITE else screen.navy
                 p.isFakeBoldText = true
-                canvas.drawText(label, (a+b)/2, y-(p.ascent()+p.descent())/2, p)
+                canvas.drawText(label, center, y-(p.ascent()+p.descent())/2, p)
                 p.isFakeBoldText = false
             }
         }
@@ -76,15 +92,14 @@ private class TimePlot(context: Context) : View(context) {
         p.color = screen.accent
         for (mark in trace.marks) {
             if (!mark.transition || mark.at !in first until last) continue
-            val lane = modes.indexOf(mark.signal.mode)
+            val lane = lanes.indexOf(mark.signal.mode.group ?: continue)
             if (lane >= 0) canvas.drawCircle(x(mark.at), (7 + lane*30)*d, 2.8f*d, p)
         }
-        val pos = x(time).coerceIn(begin, begin+length)
         p.color = screen.ink
         p.strokeWidth = 1.6f*d
-        canvas.drawLine(pos, 2*d, pos, 95*d, p)
+        canvas.drawLine(pos, 2*d, pos, bottom, p)
         canvas.drawCircle(pos, 3*d, 3*d, p)
-        val lane = modes.indexOf(trace.runs.getOrNull(trace.at(time))?.mode)
+        val lane = trace.runs.getOrNull(trace.at(time))?.mode?.group?.let(lanes::indexOf) ?: -1
         if (lane >= 0) {
             val y = (19 + lane*30)*d
             canvas.drawCircle(pos, y, 6*d, p)
@@ -159,10 +174,14 @@ fun MainActivity.timelinePanel(parent: LinearLayout, stats: Stats, trace: Timeli
             val item = segments.getOrNull(index)
             detail.removeAllViews()
             val row = detail.put(row()).apply { gravity = Gravity.CENTER }
-            if (item != null) row.dot(markColor(item.mode), 7)
-            val signal = if (item == null) "기록 없음" else listOfNotNull(item.mode.mark,
-                item.band?.replace("+"," + "), formatDuration(item.end-item.start)).joinToString("  ·  ")
-            row.put(text(signal, 14, ink, 700).single(), left = 6)
+            if (item != null) row.dot(markColor(item.mode.statsColorMode), 7)
+            val name = if (item == null) "기록 없음" else listOfNotNull(item.mode.statsLabel,
+                item.band?.replace("+"," + ")).joinToString("  ·  ")
+            val duration = item?.let { formatDuration(it.end-it.start) }
+            val signal = listOfNotNull(name, duration).joinToString("  ·  ")
+            val stack = duration != null && (compact || resources.configuration.fontScale > 1.1f)
+            row.put(text(if (stack) name else signal, 14, ink, 700).apply { gravity = Gravity.CENTER }, left = 6)
+            if (stack) detail.label(requireNotNull(duration), 14, ink, 650, 3).gravity = Gravity.CENTER
             val range = if (item == null) clock.format(Date(value)) else
                 "${clock.format(Date(item.start))} – ${clock.format(Date(item.end))}"
             detail.label(range, 12, muted, top = 4).gravity = Gravity.CENTER
@@ -191,10 +210,11 @@ fun MainActivity.timelinePanel(parent: LinearLayout, stats: Stats, trace: Timeli
             link(prev, older)
             link(next, newer)
         }
-        plot = card.put(TimePlot(this).also { view ->
+        plot = TimePlot(this).also { view ->
             view.trace = trace
             view.select = { selectedTime = it; display(it) }
-        }, top = 7, h = 122.dp)
+        }
+        card.put(plot, top = 7, h = plot.plotHeight)
         card.put(stripe, top = 6)
         display(focus)
         val label = when {
@@ -232,10 +252,10 @@ private fun MainActivity.showObservations(trace: Timeline) {
         page.forEachIndexed { i, visit ->
             if (i > 0) list.divider(5)
             val r = list.put(row(), top = 4).apply { pad(2, 8) }
-            r.dot(markColor(visit.signal.mode), 8)
+            r.dot(markColor(visit.signal.mode.statsColorMode), 8)
             val info = r.put(col(), left = 9, weight = 1f)
             val top = info.put(row())
-            top.put(text("${visit.signal.mode.mark} · ${visit.title}", 14, ink, 650), weight = 1f)
+            top.put(text("${visit.signal.mode.statsLabel} · ${visit.title}", 14, ink, 650), weight = 1f)
             top.put(text(clock.format(Date(visit.at)), 12, muted))
             info.label(visit.bandPath, 16, accent, 650, 4)
             info.label(visit.cellPath, 13, muted, top = 3)

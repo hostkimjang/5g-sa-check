@@ -79,9 +79,13 @@ class ObservationsTest {
         assertEquals("B3 → B3 + n78", bandOnly.bandPath)
         assertTrue(bandOnly.bandChanged)
         assertFalse(bandOnly.cellChanged)
-        assertEquals(listOf("모드"), see(read("B3+n78", "B", 1501, Mode.NSA))!!.changes)
+        val badge = see(read("B3+n78", "B", 1501, Mode.NSA))!!
+        assertEquals(listOf("5G 표시"), badge.changes)
+        assertEquals("5G 표시 변경", badge.title)
+        assertEquals(Mode.NSA, badge.signal.mode)
+        assertEquals(Mode.LTE, badge.before?.mode)
         val sa = see(read("n78", "N", 620000, Mode.SA))!!
-        assertEquals(4, sa.changes.size)
+        assertEquals(listOf("셀", "밴드", "채널", "모드"), sa.changes)
         assertEquals("EARFCN 1501 → NR-ARFCN 620000", sa.channelPath)
     }
 
@@ -117,6 +121,49 @@ class ObservationsTest {
         assertEquals(1, trace.at(999))
         assertEquals(2, trace.at(0))
         assertEquals(2100L, stats.measured)
+    }
+
+    @Test fun displayOnlyChangesShareOneLaneAndKeepTheRightMapFixForEachTime() {
+        val trace = Timeline(0, 900, null, ZoneId.of("UTC"))
+        trace.add(Segment(sim, Mode.NSA, 600, 900, "B3"))
+        trace.add(Segment(sim, Mode.LTE, 300, 600, "B3"))
+        trace.add(Segment(sim, Mode.NSA, 0, 300, "B3"))
+        val merged = trace.runs.single()
+        assertEquals(ConnectionGroup.LTE_NSA, merged.mode.group)
+        assertEquals(0L, merged.start)
+        assertEquals(900L, merged.end)
+        val first = Signal(Mode.NSA, "B3", "A", 1550)
+        val second = first.copy(mode = Mode.LTE, cell = "B")
+        trace.add(Observation(sim, 600, first, second, null))
+        trace.add(Observation(sim, 300, second, first, here))
+        trace.add(Observation(sim, 100, first, null, here))
+        assertNull(trace.markAt(99))
+        assertEquals(first, trace.markAt(299)?.signal)
+        assertEquals(second, trace.markAt(300)?.signal)
+        assertTrue(trace.markAt(599)!!.placed)
+        assertFalse(trace.markAt(600)!!.placed)
+        assertEquals(2, trace.cellChanges)
+        assertEquals(0, trace.channelChanges)
+    }
+
+    @Test fun groupChangesNeverBridgeSimBandTimeOrExcludedStateBoundaries() {
+        val trace = Timeline(0, 1000, null, ZoneId.of("UTC"))
+        trace.add(Segment(sim, Mode.SA, 900, 1000, "n78"))
+        trace.add(Segment(sim, Mode.NSA, 800, 900, "B3+n78"))
+        trace.add(Segment(sim, Mode.LTE, 700, 800, "B3"))
+        trace.add(Segment(Line(2, "SIM 2"), Mode.NSA, 600, 700, "B3"))
+        trace.add(Segment(sim, Mode.LTE, 500, 600, "B3"))
+        trace.add(Segment(sim, Mode.NSA, 300, 400, "B3"))
+        trace.add(Segment(sim, Mode.OFF, 200, 300))
+        trace.add(Segment(sim, Mode.UNKNOWN, 100, 200))
+        trace.add(Segment(sim, Mode.LTE, 0, 100, "B3"))
+        assertEquals(9, trace.runs.size)
+        assertEquals(-1, trace.at(450))
+        assertEquals("B3+n78", trace.runs[trace.at(800)].band)
+        assertEquals("B3", trace.runs[trace.at(799)].band)
+        assertEquals(2, trace.runs[trace.at(650)].line.id)
+        trace.add(Observation(sim, 350, Signal(Mode.NSA, "B3", "A", 1550), null, here))
+        assertNull(trace.markAt(550))
     }
 
     @Test fun daySelectionUsesLocalMidnightAcrossDstAndTotalsIncludeTheWholePeriod() {

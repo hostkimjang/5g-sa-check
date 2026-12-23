@@ -94,7 +94,8 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
         val title = detail.put(row())
         title.put(text("연결 정보", 17, ink, 700), weight = 1f)
         title.put(text(r.route.label, 13, accent, 600))
-        detail.label(r.reason, 14, muted, top = 9)
+        val reason = if (low) "통계에는 LTE와 NSA 시간을 합쳐서 표시해요." else r.reason
+        detail.label(reason, 14, muted, top = 9)
         if (prefs.bands) {
             val info = when {
                 !preciseGranted() -> "정확한 위치 권한 필요"
@@ -175,7 +176,7 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
     } else {
         val guide = right.card(if (wide) 0 else 14)
         guide.label("표시 읽는 법", 17, ink, 700)
-        listOf(Mode.SA to "5G 단독 모드", Mode.NSA to "LTE 기반 5G 표시 · 추정", Mode.LTE to "4G LTE 연결").forEach { (mode, label) ->
+        listOf(Mode.SA to Mode.SA.label, Mode.NSA to "LTE 기반 5G 표시 · 추정", Mode.LTE to Mode.LTE.label).forEach { (mode, label) ->
             val row = guide.put(row(), top = 16)
             row.dot(markColor(mode))
             row.put(text(mode.mark, 15, ink, 700), left = 10, w = 48.dp)

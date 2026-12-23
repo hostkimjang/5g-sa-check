@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
 import android.net.NetworkCapabilities
@@ -11,12 +12,48 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.SystemClock
 import android.telephony.TelephonyManager
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 
 class StatusTest {
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun homeAndStatsRenderOneCombinedRowEvenWithOnlyOneDisplayMode() {
+        val runner = InstrumentationRegistry.getInstrumentation()
+        val screen = runner.startActivitySync(Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            runner.runOnMainSync {
+                fun labels(view: View): List<String> = when (view) {
+                    is TextView -> listOf(view.text.toString())
+                    is ViewGroup -> (0 until view.childCount).flatMap { labels(view.getChildAt(it)) }
+                    else -> emptyList()
+                }
+                val sim = Line(1, "SIM 1")
+                for (split in listOf(1, 4, 10)) {
+                    val s = Stats(0, 10 * MINUTE, null)
+                    s.add(Segment(sim, Mode.LTE, split * MINUTE, 10 * MINUTE))
+                    s.add(Segment(sim, Mode.NSA, MINUTE, split * MINUTE))
+                    s.add(Segment(sim, Mode.SA, 0, MINUTE))
+                    for (brief in listOf(true, false)) {
+                        val card = screen.col()
+                        screen.distribution(card, s, brief)
+                        val texts = labels(card)
+                        assertEquals(1, texts.count { it == "LTE·NSA" })
+                        assertEquals(1, texts.count { it == "9분 0초" })
+                        assertEquals(1, texts.count { it == "90.0%" })
+                        assertTrue(texts.none { it in setOf("NSA 추정", "LTE 표시", "LTE 기반", "0%") })
+                    }
+                }
+            }
+        } finally {
+            runner.runOnMainSync { screen.finish() }
+        }
+    }
 
     @Test fun bandOnlyUsersNeverOptInToCellOrCoordinateRecordingOnUpgrade() {
         val name = "record_test_${System.nanoTime()}"

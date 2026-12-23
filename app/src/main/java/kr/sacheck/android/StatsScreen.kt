@@ -10,9 +10,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val groups = listOf(Mode.SA, Mode.LTE, Mode.OTHER)
-private fun Map<Mode, Long>.groupTime(mode: Mode) = if (mode == Mode.LTE) lteBased() else this[mode] ?: 0L
-private fun Mode.groupTitle() = if (this == Mode.LTE) "LTE 기반" else mark
+private fun groups(times: Map<Mode, Long>) = ConnectionGroup.entries.filter {
+    it != ConnectionGroup.OTHER || it.duration(times) > 0L
+}
 private fun percent(ms: Long, total: Long): String {
     if (total == 0L) return "—"
     val share = 100.0 * ms / total
@@ -41,35 +41,24 @@ fun MainActivity.distribution(card: LinearLayout, s: Stats?, brief: Boolean) {
     val bar = card.put(row(), top = 13, h = 13.dp)
     bar.background = shape(faint, 8)
     bar.clipToOutline = true
-    for (mode in groups) {
-        val amount = s.times.groupTime(mode)
+    for (group in groups(s.times)) {
+        val amount = group.duration(s.times)
+        val color = markColor(group.colorMode)
         if (amount > 0) {
-            bar.put(View(this).apply { setBackgroundColor(markColor(mode)) },
+            bar.put(View(this).apply { setBackgroundColor(color) },
                 weight = amount.toFloat() / s.measured, h = -1)
-        } else if (mode == Mode.OTHER) continue
+        }
         val r = card.put(row(), top = 14)
-        r.dot(markColor(mode))
-        r.put(text(mode.groupTitle(), 15, ink, 650), left = 9, weight = 1f)
+        r.dot(color)
+        r.put(text(group.title, 15, ink, 650), left = 9, weight = 1f)
         r.put(text(formatDuration(amount), 14, muted, 500))
         r.put(text(percent(amount, s.measured), 14, ink, 650).apply { gravity = Gravity.END },
             w = (if (compact) 68 else 78).dp)
-        if (mode == Mode.LTE) {
-            val breakdown = card.put(col(), left = 18, top = 5)
-            listOf(Mode.NSA to "NSA 추정", Mode.LTE to "LTE 표시").forEach { (m, name) ->
-                val value = s.times[m] ?: 0L
-                val part = breakdown.put(row(), top = 6)
-                part.dot(markColor(m), 6)
-                part.put(text(name, 13, muted, 500), left = 7, weight = 1f)
-                part.put(text(formatDuration(value), 13, muted))
-                part.put(text(percent(value, s.measured), 13, muted).apply { gravity = Gravity.END },
-                    w = (if (compact) 68 else 78).dp)
-            }
-        }
     }
     if (!brief) {
         card.divider(16)
         card.label("집계 제외  ${formatDuration(s.excluded)}", 14, muted, 550, 14)
-        card.label("LTE 기반은 NSA 추정과 LTE 표시의 합계예요. 비율은 전체 측정 시간 기준입니다. Wi-Fi를 써도 등록된 모바일 망은 포함하고, 데이터 꺼짐·비행기 모드·확인 불가 시간은 제외해요.", 13, muted, top = 7)
+        card.label("LTE·NSA는 5G 표시와 관계없이 LTE에 등록된 시간을 합산해요. Wi-Fi를 써도 등록된 모바일 망은 포함하고, 데이터 꺼짐·비행기 모드·확인 불가 시간은 제외해요.", 13, muted, top = 7)
     }
 }
 
@@ -126,10 +115,10 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
             r.put(text(title, 14, muted), weight = 1f)
             r.put(text(value, 15, ink, 650))
         }
-        pair("SA에서 NSA·LTE로 이탈", "${s.losses}회")
+        pair("SA에서 LTE·NSA로 이탈", "${s.losses}회")
         pair("SA로 복귀", "${s.returns}회")
         pair("평균 복귀 시간", s.average?.let(::formatDuration) ?: "—")
-        pair("최장 NSA·LTE 지속 시간", if (s.longestLow > 0) formatDuration(s.longestLow) else "—")
+        pair("최장 LTE·NSA 지속 시간", if (s.longestLow > 0) formatDuration(s.longestLow) else "—")
         recovery.divider(16)
         pair("앱 재연결 시도", "자동 ${s.auto}회  ·  수동 ${s.manual}회")
         pair("데이터 재연결 / 무선 재시작", "${s.auto + s.manual - s.radioAttempts - s.flightAttempts}회 / ${s.radioAttempts}회")
@@ -159,13 +148,9 @@ private fun MainActivity.dailyChart(left: LinearLayout, s: Stats) {
         val summary = if (total == 0L) "이날 측정한 연결 시간이 없어요." else
             buildString {
                 append("측정 시간  ${formatDuration(total)}\n")
-                groups.filter { it != Mode.OTHER || it in amounts }.forEach {
-                    val duration = amounts.groupTime(it)
-                    append("\n${it.groupTitle()}    ${formatDuration(duration)}  ·  ${percent(duration, total)}")
-                    if (it == Mode.LTE) {
-                        append("\n   NSA 추정  ${formatDuration(amounts[Mode.NSA] ?: 0)}")
-                        append("\n   LTE 표시  ${formatDuration(amounts[Mode.LTE] ?: 0)}")
-                    }
+                groups(amounts).forEach { group ->
+                    val duration = group.duration(amounts)
+                    append("\n${group.title}    ${formatDuration(duration)}  ·  ${percent(duration, total)}")
                 }
                 s.dailyBands[start]?.let { bands ->
                     append("\n\n밴드별 관측 시간")
@@ -196,12 +181,13 @@ private fun MainActivity.dailyChart(left: LinearLayout, s: Stats) {
             weight = 1f, h = -1)
         column.tap(faint, 6) { showDay(start) }
         column.clipToOutline = true
+        val shown = groups(amounts)
         column.contentDescription = fmt.format(Date(start)) + if (total == 0L) " 기록 없음" else
-            groups.joinToString { "${it.groupTitle()} ${percent(amounts.groupTime(it), total)}" }
-        for (mode in groups.reversed()) {
-            val amount = amounts.groupTime(mode)
+            shown.joinToString(prefix = " ") { "${it.title} ${percent(it.duration(amounts), total)}" }
+        for (group in shown.asReversed()) {
+            val amount = group.duration(amounts)
             if (amount == 0L) continue
-            column.put(View(this).apply { setBackgroundColor(markColor(mode)) },
+            column.put(View(this).apply { setBackgroundColor(markColor(group.colorMode)) },
                 weight = amount.toFloat() / total, w = -1, h = 0)
         }
     }
@@ -261,11 +247,11 @@ private fun MainActivity.historyRows(card: LinearLayout, records: List<Record>, 
     records.forEachIndexed { i, item ->
         if (i > 0) card.divider(13)
         val r = card.put(row(), top = 14)
-        r.dot(markColor(item.event.mode), 8)
+        r.dot(markColor(item.event.mode.statsColorMode), 8)
         val block = r.put(col(), left = 10, weight = 1f)
         block.label(item.event.description(), 14, ink, 600)
         val sim = if (item.event.type == EventType.BAND_CHANGE)
-            "${item.event.mode.mark} · ${item.line.label}" else item.line.label
+            "${item.event.mode.statsLabel} · ${item.line.label}" else item.line.label
         block.label(sim, 12, muted, top = 3).single()
         r.put(text(fmt.format(Date(item.at)), 12, muted), left = 5)
         if (item.located) {
