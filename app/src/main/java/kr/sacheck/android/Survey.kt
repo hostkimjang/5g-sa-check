@@ -6,7 +6,7 @@ import kotlin.math.hypot
 
 internal const val MEASURE_AGE = 12_000L
 
-data class RadioMeasure(val at: Long, val dbm: Int?, val ta: Int?) {
+data class RadioMeasure(val at: Long, val dbm: Int?, val ta: Int?, val nrIndex: Int? = null) {
     companion object {
         fun from(rat: Rat, at: Long, power: Int, advance: Int?): RadioMeasure? {
             val dbm = when (rat) {
@@ -14,10 +14,11 @@ data class RadioMeasure(val at: Long, val dbm: Int?, val ta: Int?) {
                 Rat.NR -> power.takeIf { it in -156..-31 }
                 else -> return null
             }
-            // NR's getTimingAdvanceMicros is not a portable absolute range.
+            // Keep the two quantities distinct. An NR index alone is not a range.
             val ta = advance?.takeIf { rat == Rat.LTE && it in 0..1282 }
-            if (at <= 0 || dbm == null && ta == null) return null
-            return RadioMeasure(at, dbm, ta)
+            val nr = advance?.takeIf { rat == Rat.NR && it in 1..3846 }
+            if (at <= 0 || dbm == null && ta == null && nr == null) return null
+            return RadioMeasure(at, dbm, ta, nr)
         }
     }
 }
@@ -38,7 +39,9 @@ internal data class SurveyKey(val sub: Int, val cell: String, val channel: Int, 
     }
 }
 
-internal data class SurveySample(val point: Position, val wall: Long, val dbm: Int?, val ta: Int?)
+internal data class SurveySample(
+    val point: Position, val wall: Long, val dbm: Int?, val ta: Int?, val nrIndex: Int? = null
+)
 
 internal const val METRES_PER_DEGREE = 111195.0
 internal fun Position.eastFrom(origin: Position) = ((lon - origin.lon + 540.0).mod(360.0) - 180.0) *
@@ -73,7 +76,8 @@ internal class SurveyRecorder {
             val last = prior.second.point
             if (fix.distanceFrom(last) < maxOf(25, fix.accuracy + last.accuracy)) return null
         }
-        val next = key to SurveySample(fix, wall - age, measure.dbm, measure.ta)
+        val next = key to SurveySample(fix, wall - age, measure.dbm,
+            measure.ta.takeIf { key.rat == Rat.LTE }, measure.nrIndex.takeIf { key.rat == Rat.NR })
         lastReport = measure.at
         previous = next
         return next

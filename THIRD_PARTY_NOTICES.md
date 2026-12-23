@@ -16,3 +16,15 @@
 ## 도로 지도
 
 앱의 도로 지도와 지도 화면 예시에 사용하는 지도 데이터는 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)이며 [ODbL](https://opendatacommons.org/licenses/odbl/)에 따라 제공됩니다. 화면에 표시할 표준 지도 조각을 [OpenStreetMap의 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)에 맞춰 가져옵니다. 지도 조각을 APK에 포함하지 않습니다. 휴대폰에서 기록한 관측점은 앱에서 별도로 표시합니다.
+
+## 무선국 자료
+
+한국방송통신전파진흥원(KCA)이 공공데이터포털에 공개한 2024년 8월 1일 자료입니다. 세 페이지 모두 이용허락범위가 ‘제한 없음’으로 표시되어 있습니다.
+
+- [산악지역 무선국현황 · 국립공원](https://www.data.go.kr/data/15133028/fileData.do)
+- [산악지역 무선국현황 · 도립공원](https://www.data.go.kr/data/15133036/fileData.do)
+- [산악지역 기지국현황 · 군립공원](https://www.data.go.kr/data/15133040/fileData.do)
+
+세 파일의 4G·5G 11,066행을 골라 주소를 제외하고, 위도와 경도를 소수점 6자리로 맞춰 같은 좌표를 합쳤습니다. [가공 스크립트](tools/prepare_kca.py)로 만든 [공원 자료](app/src/main/assets/kca-20240801.tsv)에는 좌표 4,797곳, 망 종류와 공원 이름만 들어 있습니다. 통신사별 셀 ID나 개별 시설 수를 제공하지 않습니다.
+
+별도 조회 출처는 한국방송통신전파진흥원 [전파누리 산악지역 이동통신 API](https://spectrummap.kr/cop/bbs/selectBoardArticle.do?bbsId=BBSMSTR_000000000172&gubun=1&menuNo=300510&menuNo=300588&nttId=14341)입니다. 승인키와 조회 결과는 배포물에 포함하지 않습니다. 무선국과 관측 기록의 비교, 추정 범위는 앱에서 계산한 결과입니다.

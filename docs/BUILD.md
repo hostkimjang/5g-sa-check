@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.4.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.4.0)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.5.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.5.0)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.4.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.5.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.4.0.apk'
+$apk = '.\5G-SA-Check-1.5.0.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -61,6 +61,26 @@ adb -e shell am instrument -w -e previewNsa true kr.sacheck.android.test/android
 ```
 
 `previewNsa`는 테스트 APK에서 제공하는 모의 입력입니다. NSA 알림을 잠시 띄운 다음 지우며 통계에 쓰지 않습니다. Android 12에서는 알림 권한 부여 명령을 생략합니다. VPN 테스트는 `NetworkRequest`의 전송 유형 조합으로 분기 조건을 확인합니다. 실제 VPN 터널이나 망 설정을 만들지 않습니다.
+
+## v1.5.0 시험판 확인 범위
+
+- 단위 테스트 98개, Android 16(API 36) 에뮬레이터 계측 테스트 23개가 통과했습니다. Debug·Local·Release 빌드 및 Lint에서 오류는 없었습니다. 각 변형의 기존 경고 6건은 비공개 API 접근 5건과 전화 기능 필수 선언 1건입니다.
+- 단일 SIM 에뮬레이터와 Shizuku 13.6.0에서 **수동 시험 없이** 단계별 자동 사용을 허용했습니다. Wi-Fi에서 보류된 뒤 모바일 데이터로 바꾸자 예고 후 데이터 설정이 꺼졌다 켜졌습니다. LTE가 유지되자 90초 관측과 두 번째 예고 뒤 무선 전원이 꺼졌다 켜졌습니다. 비행기 모드 값은 0이었습니다.
+- 방식을 비행기 모드로 바꿨을 때 기존 자동 허용이 해제됐습니다. 별도 허용 후 자동 실행에서 기기 설정값이 0 → 1 → 0으로 바뀌고 데이터와 망 등록이 복구됐습니다. 두 단계와 비행기 모드는 총 3회로 집계됐습니다. 두 실험에서 다음 등록 시 사용할 망은 에뮬레이터에서 NR로 설정했습니다.
+- DB 버전 4에서 5로 올라갈 때 `stations`를 추가합니다. 기존 `survey.ta`는 `rat`에 따라 LTE TA와 NR 인덱스를 구분하며 이전 5G 기록의 빈 값은 유지합니다. 이전 관측점·측정값 보존, 추가 자료 갱신·삭제와 잘못된 입력의 전체 취소를 확인했습니다.
+- 모의 측정값으로 LTE·NSA, 5G TA, 세기 추정과 두 지점의 추정 대기 화면을 확인했습니다. 셀 목록에서 해당 지점으로 이동하고 공개 공원 좌표와 비교했습니다. 파일 선택기에서 CSV를 불러와 통신사·주파수 일치와 지도 길게 누르기를 시험했습니다. 추가 좌표 2건만 삭제한 뒤 신호 32건과 관측 기록 4건이 남았습니다.
+- 1080×2340 및 1712×2224 크기에서 선택 셀 유지, 밝은 화면과 어두운 화면, 설정의 버전·빌드 정보와 큰 글자를 확인했습니다. 표시 버전과 지도 요청의 앱 버전은 빌드 설정에서 읽습니다.
+- **미검증 범위**는 폴드7 One UI 9의 실제 듀얼 SIM 통화·문자 수신, 국내망의 SA 복귀 효과, 기기가 보내는 NR TA의 의미와 실제 안테나 좌표 오차입니다. 전파누리 API의 요청 항목과 공개 명세 기반 응답, 잘못된 키 처리를 확인했습니다. 유효한 승인키로 실시간 조회에 성공하는 과정은 검증하지 못했습니다.
+
+### 기본 무선국 자료 재생성
+
+일반 빌드는 저장소의 TSV를 사용합니다. 자료를 다시 만들 때는 [원본 세 파일](../THIRD_PARTY_NOTICES.md#무선국-자료)을 그대로 보관하고 각각 `15133028.csv`, `15133036.csv`, `15133040.csv`로 이름만 바꿔 같은 폴더에 둡니다. 저장소 루트에서 Python 3로 실행합니다.
+
+```powershell
+python tools/prepare_kca.py 'D:\KCA\20240801'
+```
+
+[변환 도구](../tools/prepare_kca.py)가 원본 SHA-256, CP949 열 이름, 좌표 범위와 개수를 검사합니다. UTF-8 TSV는 위도와 경도를 각각 백만 배 한 정수, 4G는 1·5G는 2·둘 다 제공되면 3으로 표시한 값, 공원명 순입니다. 결과 파일의 SHA-256은 `7b566ba4d687fc63f8194783b82baccf7f818614d19c8b0ce9ab9782b77b1531`입니다.
 
 ## v1.4.0 시험판 확인 범위
 

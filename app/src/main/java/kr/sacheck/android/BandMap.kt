@@ -28,6 +28,8 @@ class BandMap(context: Context) : View(context) {
     private val screen get() = context as Screen
     var pick: (Int) -> Unit = {}
     var pickSample: (Int) -> Unit = {}
+    var pickSite: (Int) -> Unit = {}
+    var pinSite: (Position) -> Unit = {}
     var report: (Boolean) -> Unit = {}
     private val d = resources.displayMetrics.density
     private val tileSize = (256 * d).toDouble()
@@ -36,8 +38,9 @@ class BandMap(context: Context) : View(context) {
     private var points = emptyList<World>()
     private var survey: SurveyResult? = null
     private var samples = emptyList<World>()
+    private var sitePoints: List<World>? = null
+    private var selectedSite = -1
     private var highlight = -1
-    private val zoneColor = Color.rgb(82, 64, 183)
     private val dash = DashPathEffect(floatArrayOf(7 * d, 5 * d), 0f)
     private var frame: MapFrame? = null
     private var focus = 0
@@ -49,6 +52,7 @@ class BandMap(context: Context) : View(context) {
     private var pinching = false
 
     fun display(list: List<Observation>, index: Int, centerOnPoint: Boolean) {
+        sitePoints = null
         survey = null
         samples = emptyList()
         visits = list
@@ -58,10 +62,28 @@ class BandMap(context: Context) : View(context) {
     }
 
     internal fun displaySurvey(result: SurveyResult) {
+        sitePoints = null
         survey = result
         samples = result.samples.map { it.point.project() }
         highlight = result.strongest ?: if (samples.isNotEmpty()) 0 else -1
         fit()
+    }
+
+    internal fun displaySites(result: SurveyResult, layer: StationLayer, selection: Int) {
+        survey = result
+        samples = result.samples.map { it.point.project() }
+        sitePoints = layer.nearby.map { it.station.point.project() }
+        selectedSite = selection
+        fit()
+    }
+
+    fun focusSite(i: Int, zoom: Boolean) {
+        val p = sitePoints?.getOrNull(i) ?: return
+        selectedSite = i
+        if (frame != null && (zoom || px(p) !in 38*d..width-38*d || py(p) !in 67*d..height-34*d)) {
+            frame = frame?.copy(center = p, zoom = if (zoom) 17 else requireNotNull(frame).zoom)
+            layoutTiles()
+        } else invalidate()
     }
 
     fun highlightSample(i: Int) {
@@ -98,9 +120,12 @@ class BandMap(context: Context) : View(context) {
         if (width == 0 || height == 0 || points.isEmpty()) return
         val shown = when {
             survey == null -> points
-            samples.isEmpty() -> listOf(points[focus])
+            samples.isEmpty() && sitePoints == null -> listOf(points[focus])
             else -> buildList {
-                addAll(samples)
+                if (sitePoints == null) addAll(samples) else {
+                    add(points[focus])
+                    addAll(sitePoints.orEmpty())
+                }
                 survey?.candidate?.let {
                     val delta = it.radius / it.metresPerWorld
                     add(it.center.move(-delta, -delta))
@@ -108,7 +133,9 @@ class BandMap(context: Context) : View(context) {
                 }
             }
         }
-        frame = MapFrame.fit(shown, (width - 116 * d) / tileSize, (height - 140 * d) / tileSize)
+        val detail = survey != null && shown.size > 1
+        frame = MapFrame.fit(shown, (width - 116 * d) / tileSize, (height - 140 * d) / tileSize,
+            if (detail) MapFrame.MAX_ZOOM else 16)
         layoutTiles()
     }
 
@@ -170,6 +197,7 @@ class BandMap(context: Context) : View(context) {
                 pen.style = Paint.Style.FILL
             }
         }
+        sitePoints?.let { drawSites(canvas, it); return }
         survey?.let { drawSignal(canvas, it); return }
         val selected = visits[focus]
         val x = px(points[focus])
@@ -213,9 +241,46 @@ class BandMap(context: Context) : View(context) {
         pen.isFakeBoldText = false
     }
 
-    private fun drawSignal(canvas: Canvas, result: SurveyResult) {
-        val candidate = result.candidate
+    private fun drawSites(canvas: Canvas, sites: List<World>) {
+        drawZone(canvas, survey?.candidate, label = false)
+        val anchor = points[focus]
+        val x = px(anchor)
+        val y = py(anchor)
+        pen.color = screen.navy
+        canvas.drawCircle(x, y, 10*d, pen)
+        pen.color = Color.WHITE
+        canvas.drawCircle(x, y, 8*d, pen)
+        pen.color = screen.mint
+        canvas.drawCircle(x, y, 6*d, pen)
+        val color = Color.rgb(27, 82, 171)
+        fun marker(i: Int) {
+            val sx = px(sites[i])
+            val sy = py(sites[i])
+            val chosen = i == selectedSite
+            val r = if (chosen) 15*d else 11*d
+            pen.color = if (chosen) screen.navy else color
+            pen.strokeWidth = 2*d
+            canvas.drawLine(sx, sy - 3*d, sx, sy - 13*d, pen)
+            val cy = sy - r - 7*d
+            canvas.drawCircle(sx, cy, r + 2*d, pen)
+            pen.color = if (chosen) color else Color.WHITE
+            canvas.drawCircle(sx, cy, r, pen)
+            pen.color = if (chosen) Color.WHITE else color
+            pen.isFakeBoldText = true
+            pen.textSize = if (chosen) 15*d else 12*d
+            pen.textAlign = Paint.Align.CENTER
+            canvas.drawText((i + 1).toString(), sx, cy - (pen.ascent() + pen.descent())/2, pen)
+            pen.isFakeBoldText = false
+        }
+        for (i in sites.indices.reversed()) if (i != selectedSite) marker(i)
+        if (selectedSite in sites.indices) marker(selectedSite)
+        val above = sites.getOrNull(selectedSite)?.let { hypot(px(it) - x, py(it) - y - 52*d) < 42*d } == true
+        badge(canvas, x, y + (if (above) -45 else 30)*d, "관측점", screen.navy)
+    }
+
+    private fun drawZone(canvas: Canvas, candidate: Candidate?, label: Boolean = true) {
         if (candidate != null) {
+            val zoneColor = if (candidate.powerOnly) Color.rgb(179, 84, 6) else Color.rgb(82, 64, 183)
             val x = px(candidate.center)
             val y = py(candidate.center)
             val r = (scale * candidate.radius / candidate.metresPerWorld).toFloat()
@@ -229,8 +294,13 @@ class BandMap(context: Context) : View(context) {
             canvas.drawCircle(x, y, r, pen)
             pen.pathEffect = null
             pen.style = Paint.Style.FILL
-            badge(canvas, x, y, "LTE 후보", zoneColor)
+            if (label) badge(canvas, x, y, candidate.label, zoneColor)
         }
+    }
+
+    private fun drawSignal(canvas: Canvas, result: SurveyResult) {
+        val candidate = result.candidate
+        drawZone(canvas, candidate)
         if (samples.isEmpty()) {
             val x = px(points[focus])
             val y = py(points[focus])
@@ -258,7 +328,8 @@ class BandMap(context: Context) : View(context) {
         pen.color = signalColor(reading.dbm)
         canvas.drawCircle(x, y, 7*d, pen)
         val below = candidate != null && hypot(px(candidate.center)-x, py(candidate.center)-y+34*d) < 56*d
-        badge(canvas, x, y + (if (below) 34 else -34)*d, reading.dbm?.let { "$it dBm" } ?: "TA ${reading.ta}", screen.navy)
+        badge(canvas, x, y + (if (below) 34 else -34)*d,
+            reading.dbm?.let { "$it dBm" } ?: "TA ${reading.ta ?: reading.nrIndex}", screen.navy)
     }
 
     private fun badge(canvas: Canvas, x: Float, y: Float, label: String, color: Int) {
@@ -277,8 +348,20 @@ class BandMap(context: Context) : View(context) {
     private val touch = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onDoubleTap(e: MotionEvent): Boolean { zoom(1, e.x, e.y); return true }
+        override fun onLongPress(e: MotionEvent) {
+            val f = frame ?: return
+            if (sitePoints != null && !pinching)
+                pinSite(f.center.move((e.x - width/2.0)/scale, (e.y - height/2.0)/scale).coordinates())
+        }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (frame == null) return false
+            sitePoints?.let { sites ->
+                fun distance(i: Int) = hypot(px(sites[i]) - e.x, py(sites[i]) - e.y -
+                    (if (i == selectedSite) 22 else 18)*d)
+                val best = sites.indices.minByOrNull { distance(it) }
+                if (best != null && distance(best) <= 25*d) pickSite(best)
+                return true
+            }
             val items = if (survey != null) samples else points
             val near = items.indices.minByOrNull { hypot(px(items[it])-e.x, py(items[it])-e.y) } ?: return false
             if (hypot(px(items[near])-e.x, py(items[near])-e.y) <= 24*d) {

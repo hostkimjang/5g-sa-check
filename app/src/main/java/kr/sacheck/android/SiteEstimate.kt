@@ -8,11 +8,21 @@ import kotlin.math.sqrt
 
 // LTE TA × 16 × Ts × c / 2. This is a coarse range hint, not an exact distance.
 internal const val LTE_TA_METRES = 16.0 / 30_720_000 * 299_792_458 / 2
-private const val MIN_RANGES = 4
+internal const val MIN_RANGES = 4
+internal const val MIN_NR_RANGES = 6
 private const val MIN_SEPARATION = 25.0
 internal const val SURVEY_RADIUS = 8000.0
 
-internal data class Candidate(val center: World, val radius: Int, val metresPerWorld: Double, val used: Int)
+internal data class Candidate(
+    val center: World, val radius: Int, val metresPerWorld: Double, val used: Int, val nr: Boolean = false,
+    val powerOnly: Boolean = false
+) {
+    val label get() = when {
+        powerOnly -> "세기 추정"
+        nr -> "5G 후보"
+        else -> "LTE 후보"
+    }
+}
 internal data class SurveyResult(
     val samples: List<SurveySample>,
     val candidate: Candidate?,
@@ -21,7 +31,8 @@ internal data class SurveyResult(
     val strongest = samples.indices.filter { samples[it].dbm != null }
         .takeIf { indices -> indices.map { samples[it].dbm }.distinct().size > 1 }
         ?.maxByOrNull { samples[it].dbm!! }
-    val withTa = samples.count { it.ta != null }
+    val withTa = samples.count { it.ta != null || it.nrIndex != null }
+    val withPower = samples.count { it.dbm != null }
 }
 
 private data class Range(val x: Double, val y: Double, val metres: Double, val accuracy: Int)
@@ -51,7 +62,7 @@ private fun Range.error(xAt: Double, yAt: Double) = abs(hypot(xAt - x, yAt - y) 
 /** Search around the nearest range. The bounded loss limits the effect of isolated
  * multipath readings. Keep separated alternatives to reject ambiguous intersections.
  */
-private fun solve(ranges: List<Range>, origin: Position): Candidate? {
+private fun solve(ranges: List<Range>, origin: Position, nr: Boolean = false): Candidate? {
     fun at(x: Double, y: Double): Fit {
         val loss = ranges.sumOf {
             val residual = it.error(x, y).coerceAtMost(180.0)
@@ -77,40 +88,67 @@ private fun solve(ranges: List<Range>, origin: Position): Candidate? {
         }
         unit /= 3
     }
-    val support = ranges.filter { it.error(best.x, best.y) <= 62 + it.accuracy }
-    if (support.size < MIN_RANGES || support.size * 5 < ranges.size * 4 ||
-        support.distinctBy { it.metres }.size < 2 || !support.spread()) return null
+    val support = ranges.filter { it.error(best.x, best.y) <= (if (nr) 48 else 62) + it.accuracy }
+    if (support.size < (if (nr) MIN_NR_RANGES else MIN_RANGES) || support.size * 5 < ranges.size * 4 ||
+        support.distinctBy { it.metres }.size < (if (nr) 3 else 2) || !support.spread()) return null
     // A conservative display envelope for other plausible grid cells, not a confidence interval.
     val alternatives = coarse.filter { it.loss <= best.loss + maxOf(22.0, stride * .8) }
     val extentOfFit = alternatives.maxOfOrNull { hypot(it.x - best.x, it.y - best.y) } ?: return null
-    val radius = (ceil((extentOfFit + stride + 40) / 25) * 25).toInt().coerceAtLeast(100)
+    val radius = (ceil((extentOfFit + stride + 40) / 25) * 25).toInt().coerceAtLeast(if (nr) 150 else 100)
     if (radius > 500 || hypot(best.x, best.y) > 10_000) return null
     val latitude = origin.lat + best.y / METRES_PER_DEGREE
     val longitude = origin.lon + best.x / (METRES_PER_DEGREE * cos(Math.toRadians(origin.lat)))
     val center = Position(latitude, (longitude + 540).mod(360.0) - 180, 0, 0).project()
-    return Candidate(center, radius, 40_075_016.69 * cos(Math.toRadians(latitude)), support.size)
+    return Candidate(center, radius, 40_075_016.69 * cos(Math.toRadians(latitude)), support.size, nr)
+}
+
+/** Android 14+ exposes an NR TA index, despite the "Micros" method name. A serving
+ * channel doesn't identify the active uplink numerology. Test the terrestrial
+ * 15/30/60/120 kHz hypotheses from TS 38.213 $4.2 independently. Never average
+ * competing solutions or infer a distance from signal power. */
+private fun estimateNr(origin: Position, points: List<SurveySample>): SurveyResult {
+    fun pending(message: String) = SurveyResult(points, null, message)
+    val index = points.mapNotNull { p ->
+        val value = p.nrIndex?.takeIf { it in 1..3846 } ?: return@mapNotNull null
+        Range(p.point.eastFrom(origin), p.point.northFrom(origin), value.toDouble(), p.point.accuracy)
+    }
+    if (index.isEmpty()) return estimateFromPower(origin, points, nr = true)
+    if (index.size < MIN_NR_RANGES) return pending("같은 5G 셀에서 TA가 있는 지점 ${MIN_NR_RANGES - index.size}곳이 더 필요해요. 다른 방향으로 이동해 보세요.")
+    if (!index.spread()) return pending("지점이 가깝거나 한 줄에 몰렸어요. 다른 방향에서 측정해 보세요.")
+    if (index.map { it.metres }.distinct().size < 3) return pending("5G TA의 변화가 작아요. 거리가 다른 곳에서 측정해 보세요.")
+    val fits = (0..3).mapNotNull { mu ->
+        val step = 16.0 * 64 / (1 shl mu) / (480_000 * 4096.0) * 299_792_458 / 2
+        val ranges = index.map { it.copy(metres = it.metres * step) }
+        if (ranges.minOf { it.metres } > SURVEY_RADIUS) null else solve(ranges, origin, nr = true)
+    }
+    val candidate = fits.singleOrNull() ?: return pending(if (fits.isEmpty())
+        "5G TA와 관측 위치가 충분히 일치하지 않아요. 신호 세기만 표시해요."
+        else "5G TA를 거리로 해석하는 방법이 여러 개 맞아서 후보를 좁히기 어려워요.")
+    return SurveyResult(points, candidate, "5G TA와 관측 위치가 한 가지 거리 가정에서 맞았어요. 점선은 실험적인 추정 범위이며 실제 안테나와 다를 수 있어요.")
 }
 
 internal fun analyzeSurvey(key: SurveyKey, origin: Position, data: List<SurveySample>): SurveyResult {
     val points = mutableListOf<SurveySample>()
     // Keep a single reading per area, preferring a timing measurement over power alone.
-    for (s in data) {
+    for (raw in data) {
+        val s = raw.copy(ta = raw.ta?.takeIf { key.rat == Rat.LTE && it in 0..1282 },
+            nrIndex = raw.nrIndex?.takeIf { key.rat == Rat.NR && it in 1..3846 })
         if (!s.point.valid || s.point.accuracy > 35 || s.point.distanceFrom(origin) > SURVEY_RADIUS ||
             abs(s.point.lat) > 85) continue
         val i = points.indexOfFirst { it.point.distanceFrom(s.point) < MIN_SEPARATION }
         if (i < 0) points.add(s)
-        else if (s.ta != null && points[i].ta == null) points[i] = s
+        else if ((s.ta != null || s.nrIndex != null) && points[i].ta == null && points[i].nrIndex == null) points[i] = s
         if (points.size == 160) break
     }
     points.sortByDescending { it.wall }
     fun unavailable(reason: String) = SurveyResult(points, null, reason)
     if (points.isEmpty()) return unavailable("이 셀에 저장된 측정값이 없어요. 설정에서 ‘이동 중 신호 측정’을 켜고 이동해 보세요.")
-    if (key.rat != Rat.LTE) return unavailable("5G 주 셀은 신호 세기만 표시해요. 거리로 환산할 수 있는 LTE TA가 없어요.")
+    if (key.rat == Rat.NR) return estimateNr(origin, points)
     val ranges = points.mapNotNull { s ->
         val ta = s.ta?.takeIf { it in 0..1282 } ?: return@mapNotNull null
         Range(s.point.eastFrom(origin), s.point.northFrom(origin), ta * LTE_TA_METRES, s.point.accuracy)
     }
-    if (ranges.isEmpty()) return unavailable("단말이 이 셀의 거리 단서(LTE TA)를 제공하지 않았어요. 신호 세기만 표시해요.")
+    if (ranges.isEmpty()) return estimateFromPower(origin, points, nr = false)
     if (ranges.size < MIN_RANGES) return unavailable("서로 떨어진 곳에서 LTE TA가 ${MIN_RANGES - ranges.size}건 더 필요해요.")
     if (!ranges.spread()) return unavailable("측정 지점이 가깝거나 한 줄에 몰려 있어요. 다른 방향에서도 측정해 보세요.")
     if (ranges.distinctBy { it.metres }.size < 2) return unavailable("거리 단서가 모두 같아 후보를 좁히기 어려워요.")

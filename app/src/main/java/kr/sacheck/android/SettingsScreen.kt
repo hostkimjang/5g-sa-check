@@ -91,6 +91,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
             else -> "LTE·NSA에서 이 SIM의 전화·문자·데이터가 잠시 끊겨요."
         }, value = when {
             tested -> "확인됨"
+            mode.optionalTrial -> "선택"
             mode.trial != null -> "시험 필요"
             else -> "수동"
         }) { reconnect(trial) }
@@ -98,7 +99,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
         automatic.label(when {
             plan == null -> "SIM 구성을 확인할 수 없어 ${trial.label} 시험을 보류해요."
             flight -> "모든 SIM에 적용 · 활성 ${plan.slots.size}개 회선의 망 등록을 확인해요. 해제가 안 되면 빠른 설정에서 직접 꺼 주세요."
-            plan.peers.isEmpty() -> "활성 SIM 한 개를 확인했어요. SIM 구성이 바뀌면 다시 시험하세요."
+            plan.peers.isEmpty() -> "활성 SIM 한 개를 확인했어요. SIM 구성이 바뀌면 다시 허용하세요."
             else -> "보조 SIM 보호 켜짐 · 다른 SIM의 등록 상태를 함께 확인해요. 수신 유지는 보장되지 않아요."
         }, 13, muted, top = 6)
     }
@@ -116,11 +117,13 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     automatic.divider(0)
     val enabled = prefs.autoId >= 0
     automatic.setting("자동 재연결", when {
-        enabled && r.line.id == prefs.autoId && mode.trial != null && !prefs.trialAllowed(plan, mode) ->
-            "구성이 달라 보류 중이에요. 껐다가 ${trial.label} 시험 후 다시 허용하세요."
+        enabled && r.line.id == prefs.autoId && mode.trial != null && !prefs.approved(plan, mode) ->
+            "구성이 달라 보류 중이에요. 껐다가 ${mode.label}을 다시 허용하세요."
         enabled && r.line.id == prefs.autoId && flight -> "${prefs.autoLabel} 기준 · 모든 SIM이 끊겨요."
+        enabled && r.line.id == prefs.autoId && mode == ReconnectMode.STAGED ->
+            "${prefs.autoLabel} · 데이터 재연결 후 필요하면 무선 재시작"
         enabled -> "허용 회선  ${prefs.autoLabel}"
-        mode.trial != null && !tested -> "${trial.label} 시험이 필요해요. 데이터만 자동 허용할 수도 있어요."
+        mode == ReconnectMode.RADIO && !tested -> "무선 재시작 시험이 필요해요. 데이터만 자동 허용할 수도 있어요."
         flight -> "SA 이탈 후 휴대폰 전체의 비행기 모드를 켰다 꺼요."
         mode == ReconnectMode.STAGED -> "데이터 재연결 90초 뒤에도 LTE·NSA면 무선 재시작을 예고해요."
         mode == ReconnectMode.RADIO -> "SA에서 이탈한 뒤 무선 전원을 재시작해요."
@@ -157,7 +160,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
         level >= Recording.CELLS) { toggleRecording(Recording.CELLS) }
     bands.setting("지도용 위치 기록", "첫 관측과 신호 변화 때 휴대폰 위치를 저장해요. 밴드와 셀 기록도 켜져요.",
         level >= Recording.PLACES) { toggleRecording(Recording.PLACES) }
-    bands.setting("이동 중 신호 측정", "같은 셀에서 이동한 지점도 기록해요. 지도에서 신호 분포와 LTE 기지국 후보를 확인할 수 있어요.",
+    bands.setting("이동 중 신호 측정", "같은 셀에서 이동한 지점도 기록해요. 지도에서 5G·LTE 신호와 기지국 추정 범위를 볼 수 있어요.",
         level == Recording.SURVEY) { toggleRecording(Recording.SURVEY) }
     if (level >= Recording.PLACES && live.bandSession) {
         bands.label(locationStatus(live), 13, accent, 600, 5)
@@ -179,8 +182,8 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     val info = right.card()
     info.label("측정과 개인정보", 17, ink, 700)
     info.label("안드로이드의 데이터 망 유형으로 SA를 판정해요. 5G 아이콘만으로는 보조 셀 연결, 슬라이싱이나 부스터 적용 여부를 확인할 수 없어요.", 14, muted, top = 11)
-    info.label("최근 30일을 기기에 보관해요. 지도용 위치 기록을 켠 경우에만 좌표를 저장합니다. 도로 지도를 열면 OpenStreetMap에 IP 주소와 지도 영역이 전달돼요.", 14, muted, top = 10)
-    info.setting("셀·위치 기록 삭제", "이동 중 신호 기록도 지워요. 밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
+    info.label("최근 30일을 기기에 보관해요. 휴대폰 좌표는 지도용 위치 기록을 켜면 저장돼요. 지도는 OpenStreetMap에 IP 주소와 지도 영역을 보내요. 전파누리 API는 직접 조회할 때만 승인키와 검색 조건을 보내요.", 14, muted, top = 10)
+    info.setting("셀·위치 기록 삭제", "이동 중 신호와 추가한 무선국도 지워요. 밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
     info.setting("통계 및 기록 삭제", tint = danger) {
         eraseRecords(false)
     }

@@ -176,7 +176,9 @@ class MainActivity : Screen() {
         val header = body.put(row())
         header.minimumHeight = 50.dp
         header.icon(Glyph.SIGNAL, accent, 28)
-        header.put(text(listOf("SA 체크", "통계", "설정")[tab], 25, ink, 750), left = 9, weight = 1f)
+        if (tab == 2) {
+            settingsTitle(header)
+        } else header.put(text(if (tab == 0) "SA 체크" else "통계", 25, ink, 750), left = 9, weight = 1f)
         if (live.running || tab != 0) {
             val badge = header.put(row())
             badge.minimumHeight = 48.dp
@@ -344,7 +346,7 @@ class MainActivity : Screen() {
             Recording.PLACES -> "변경 지점의 위치를 기록할까요?" to
                 "밴드와 셀·채널 기록도 켜요. 감지 중 위치를 주기적으로 받아 첫 관측과 신호 변화 때 휴대폰 좌표와 정확도를 저장해요. 배터리 사용량이 늘 수 있어요.\n\n도로 지도를 열 때만 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요. 관측 좌표와 셀 코드를 직접 보내지 않아요."
             Recording.SURVEY -> "이동 중 신호를 기록할까요?" to
-                "지도용 위치 기록도 켜요. 감지 중 같은 셀에 계속 연결돼 있어도 이동하면 시간·위치·셀 코드와 신호 세기, 제공되는 LTE 시간 조정값(TA)을 저장해요.\n\n이동 경로가 드러날 수 있고 배터리 사용량이 늘 수 있어요. 기록은 기기에 30일간 보관하며 외부 기지국 DB로 보내지 않아요. 끄면 지도용 위치 기록은 유지돼요. 지도에서는 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요."
+                "지도용 위치 기록도 켜요. 감지 중 같은 셀에 계속 연결돼 있어도 이동하면 시간·위치·셀 코드와 신호 세기, 제공되는 LTE·5G 시간 조정값(TA)을 저장해요.\n\n이동 경로가 드러날 수 있고 배터리 사용량이 늘 수 있어요. 기록은 기기에 30일간 보관하며 외부 기지국 DB로 보내지 않아요. 끄면 지도용 위치 기록은 유지돼요. 지도에서는 OpenStreetMap에 IP 주소와 조회 영역이 전달돼요."
         }
         dialog(title, "$detail\n\n‘앱 사용 중에만 허용’과 ‘정확한 위치’가 필요해요. 실시간 감지 중에는 화면을 닫아도 기록합니다. 최근 30일을 기기에 보관하고 설정에서 끄거나 삭제할 수 있어요.",
             "기록 켜기") { enableRecording(level) }
@@ -361,8 +363,8 @@ class MainActivity : Screen() {
 
     fun eraseRecords(onlyCells: Boolean) {
         val title = if (onlyCells) "셀·위치 기록을 삭제할까요?" else "모든 회선 기록을 삭제할까요?"
-        val message = if (onlyCells) "셀 코드, 채널, 좌표, 이동 중 신호와 지도 캐시를 삭제해요. 모드와 밴드별 시간, 재연결 통계는 유지해요."
-            else "통계와 최근 기록, 셀·위치 기록과 지도 캐시를 지웁니다. 재연결 한도와 설정은 유지해요."
+        val message = if (onlyCells) "셀 코드, 채널, 좌표, 이동 중 신호, 추가한 무선국과 지도 캐시를 삭제해요. 모드와 밴드별 시간, 재연결 통계는 유지해요."
+            else "통계와 최근 기록, 셀·위치 기록, 추가한 무선국과 지도 캐시를 지웁니다. 재연결 한도와 설정은 유지해요."
         dialog(title, "$message\n\n삭제한 이력은 복구할 수 없어요. 기록이 켜져 있으면 새 관측부터 다시 저장합니다.", "삭제") {
             journal.clear(onlyCells) { ok ->
                 if (!isDestroyed) {

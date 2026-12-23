@@ -42,13 +42,23 @@ class Options(ctx: Context) {
         set(value) = p.edit().putBoolean("initial", value).apply()
     val autoId: Int get() = p.getInt("auto", -1)
     val autoLabel: String get() = p.getString("label", "").orEmpty()
-    fun setAuto(line: Line, plan: SimPlan? = null, dataOnly: Boolean = false): Boolean {
+    fun setAuto(line: Line, plan: SimPlan? = null, dataOnly: Boolean = false,
+                confirmedMode: ReconnectMode? = null): Boolean {
         val choice = if (dataOnly || line.id < 0) ReconnectMode.DATA else method(line.id)
-        if (line.id >= 0 && (pendingRestore >= 0 ||
-                (choice.trial != null && (plan?.target?.id != line.id || !tested(plan, choice == ReconnectMode.FLIGHT)))))
-            return false
+        if (confirmedMode != null && choice != confirmedMode) return false
+        if (line.id >= 0) {
+            if (pendingRestore >= 0) return false
+            if (choice.trial != null) {
+                if (plan?.target?.id != line.id) return false
+                // Direct consent belongs to the selected method and the exact SIM layout.
+                // It must never create a successful manual test record.
+                val direct = choice.optionalTrial && confirmedMode == choice
+                if (!direct && !tested(plan, choice == ReconnectMode.FLIGHT)) return false
+            }
+        }
         val edit = p.edit().putInt("auto", line.id).putString("label", line.label)
             .putString("auto_sims", plan?.key?.takeIf { choice.trial != null })
+            .putString("auto_scope", plan?.takeIf { choice.trial != null }?.let { consent(it, choice) })
             .putBoolean("auto_flight", choice == ReconnectMode.FLIGHT)
             .putBoolean("initial", false)
         // Change the method only after explicit data-only consent, in the same edit.
@@ -72,21 +82,29 @@ class Options(ctx: Context) {
     // No phone numbers, SIM serials or network identifiers. A different subscription/slot
     // combination or firmware build invalidates the manual test for automation.
     private fun proof(plan: SimPlan) = "${Build.VERSION.INCREMENTAL}/${plan.key}"
+    private fun consent(plan: SimPlan, mode: ReconnectMode) = "${mode.name}/${proof(plan)}"
     private fun trialKey(flight: Boolean) = if (flight) "flight_trial" else "trial"
     fun tested(plan: SimPlan?, flight: Boolean = false) =
         plan != null && p.getString(trialKey(flight), null) == proof(plan)
     fun markTest(plan: SimPlan?, flight: Boolean = false) {
         // A fresh trial for another configuration cannot re-enable an old approval.
-        if (!tested(plan, flight) && p.contains("auto_sims") && p.getBoolean("auto_flight", false) == flight)
+        if (p.contains("auto_sims") && p.getBoolean("auto_flight", false) == flight &&
+            (plan == null || !approved(plan, method(autoId))))
             setAuto(Line.NONE)
         p.edit().putString(trialKey(flight), plan?.let(::proof)).apply()
     }
-    fun radioAllowed(plan: SimPlan?) = trialAllowed(plan, ReconnectMode.RADIO)
-    fun trialAllowed(plan: SimPlan?, mode: ReconnectMode): Boolean {
+    fun radioAllowed(plan: SimPlan?): Boolean {
+        val selected = method(autoId)
+        return selected.trial == Step.RADIO && approved(plan, selected)
+    }
+    fun approved(plan: SimPlan?, mode: ReconnectMode): Boolean {
         val flight = mode == ReconnectMode.FLIGHT
-        return plan != null && mode.trial != null && method(plan.target.id).trial == mode.trial &&
-            tested(plan, flight) && p.getBoolean("auto_flight", false) == flight &&
-            autoId == plan.target.id && p.getString("auto_sims", null) == plan.key
+        if (plan == null || mode.trial == null || method(plan.target.id) != mode ||
+            p.getBoolean("auto_flight", false) != flight || autoId != plan.target.id ||
+            p.getString("auto_sims", null) != plan.key) return false
+        // v1.4 and earlier stored the tested build with the manual trial.
+        val scope = p.getString("auto_scope", null) ?: return tested(plan, flight)
+        return scope == consent(plan, mode) && (mode.optionalTrial || tested(plan, flight))
     }
 
     val pendingRestore: Int get() = p.getInt("pending", -1)

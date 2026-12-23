@@ -13,6 +13,7 @@ enum class ReconnectMode(val label: String) {
         FLIGHT -> Step.FLIGHT
         RADIO, STAGED -> Step.RADIO
     }
+    val optionalTrial get() = this == STAGED || this == FLIGHT
 }
 
 enum class Step(val label: String) {

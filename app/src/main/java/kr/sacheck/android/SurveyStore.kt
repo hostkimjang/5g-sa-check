@@ -15,8 +15,10 @@ internal object SurveyStore {
 
     fun insert(db: SQLiteDatabase, key: SurveyKey, sample: SurveySample) {
         val p = sample.point
+        // Prior versions only stored timing values for LTE. RAT is part of the key.
+        val timing = if (key.rat == Rat.NR) sample.nrIndex else sample.ta
         db.execSQL("INSERT INTO survey VALUES(?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
-            key.sub, key.cell, key.channel, key.rat.name, sample.wall, p.lat, p.lon, p.accuracy, sample.dbm, sample.ta
+            key.sub, key.cell, key.channel, key.rat.name, sample.wall, p.lat, p.lon, p.accuracy, sample.dbm, timing
         ))
     }
 
@@ -28,9 +30,10 @@ internal object SurveyStore {
             buildList {
                 while (c.moveToNext()) {
                     val p = Position(c.getDouble(0), c.getDouble(1), c.getInt(2), 0)
-                    if (p.valid) add(SurveySample(p, c.getLong(3),
-                        if (c.isNull(4)) null else c.getInt(4),
-                        if (c.isNull(5)) null else c.getInt(5)))
+                    val timing = if (c.isNull(5)) null else c.getInt(5)
+                    if (p.valid) add(SurveySample(p, c.getLong(3), if (c.isNull(4)) null else c.getInt(4),
+                        timing?.takeIf { key.rat == Rat.LTE && it in 0..1282 },
+                        timing?.takeIf { key.rat == Rat.NR && it in 1..3846 }))
                 }
             }
         }

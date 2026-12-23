@@ -2,15 +2,18 @@ package kr.sacheck.android
 
 import kotlin.math.PI
 import kotlin.math.asinh
+import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.log2
+import kotlin.math.sinh
 import kotlin.math.tan
 
 /** Web Mercator coordinates are expressed as fractions of the world. */
 data class World(val x: Double, val y: Double) {
     fun offset(other: World) = (other.x - x + 1.5).mod(1.0) - .5
     fun move(dx: Double, dy: Double) = World((x + dx).mod(1.0), (y + dy).coerceIn(0.0, 1.0))
+    fun coordinates() = Position(Math.toDegrees(atan(sinh(PI * (1 - 2 * y)))), x * 360 - 180, 0, 0)
 }
 
 fun Position.project(): World {
@@ -31,7 +34,7 @@ data class MapFrame(val center: World, val zoom: Int) {
     companion object {
         const val MIN_ZOOM = 2
         const val MAX_ZOOM = 18
-        fun fit(points: List<World>, widthTiles: Double, heightTiles: Double): MapFrame {
+        fun fit(points: List<World>, widthTiles: Double, heightTiles: Double, maxZoom: Int = 16): MapFrame {
             val origin = points.first()
             val left = points.minOf(origin::offset)
             val right = points.maxOf(origin::offset)
@@ -39,7 +42,7 @@ data class MapFrame(val center: World, val zoom: Int) {
             val bottom = points.maxOf { it.y }
             val wx = widthTiles.coerceAtLeast(.2) / (right - left).coerceAtLeast(1e-8)
             val wy = heightTiles.coerceAtLeast(.2) / (bottom - top).coerceAtLeast(1e-8)
-            val zoom = floor(log2(minOf(wx, wy))).toInt().coerceIn(MIN_ZOOM, 16)
+            val zoom = floor(log2(minOf(wx, wy))).toInt().coerceIn(MIN_ZOOM, maxZoom.coerceIn(MIN_ZOOM, MAX_ZOOM))
             return MapFrame(origin.move((left + right) / 2, (top + bottom) / 2 - origin.y), zoom)
         }
     }

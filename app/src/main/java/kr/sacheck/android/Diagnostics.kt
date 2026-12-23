@@ -47,8 +47,8 @@ fun MainActivity.diagnoseConnection() {
                         prefs.flightPending -> "비행기 모드 해제와 모든 SIM 수신을 확인하세요."
                         prefs.radioPending -> "회선 복구를 확인하세요."
                         prefs.pendingRestore >= 0 -> "데이터 켜짐을 확인하세요."
-                        mode.trial != null && !prefs.trialAllowed(plan, mode) ->
-                            "현재 SIM 구성에서 ${trial.label} 시험 후 다시 허용하세요."
+                        mode.trial != null && !prefs.approved(plan, mode) ->
+                            "현재 SIM 구성에서 ${mode.label} 자동 사용을 다시 허용하세요."
                         link != LinkState.READY -> "Shizuku를 확인하세요."
                         !alerts.canWarn() -> "재연결 안내 알림을 켜 주세요."
                         state.dismissed || prefs.onHold(r.line.id) -> "이번 시도는 끝났어요. SA에 돌아올 때까지 다시 시도하지 않아요."
@@ -57,6 +57,8 @@ fun MainActivity.diagnoseConnection() {
                             ?: "안전 조건이 ${prefs.waitMinutes}분간 유지되면 재연결을 예고해요."
                     }
                     append("자동  ·  $reason\n")
+                } else if (mode.optionalTrial) {
+                    append("자동  ·  꺼짐. ${mode.label}을 그대로 허용할 수 있어요. 시험은 선택이에요.\n")
                 } else if (mode.trial != null && !prefs.tested(plan, flight)) {
                     append("자동  ·  ${trial.label} 시험 후 허용하세요. 데이터만 허용할 수도 있어요.\n")
                 } else if (r.mode.fallback) append("자동  ·  이 회선에서 꺼져 있어요.\n")

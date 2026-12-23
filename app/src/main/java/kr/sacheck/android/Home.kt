@@ -112,7 +112,8 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
                 if (prefs.recording >= Recording.PLACES) detail.label(locationStatus(state), 13, muted, top = 7)
                 if (prefs.recording == Recording.SURVEY) {
                     val measure = r.band.measure
-                    val summary = listOfNotNull(measure?.dbm?.let { "RSRP $it dBm" }, measure?.ta?.let { "LTE TA $it" })
+                    val summary = listOfNotNull(measure?.dbm?.let { "RSRP $it dBm" }, measure?.ta?.let { "LTE TA $it" },
+                        measure?.nrIndex?.let { "5G TA $it" })
                     detail.label(if (summary.isEmpty()) "현재 셀의 신호 측정값을 기다려요."
                         else summary.joinToString("  ·  "), 13, accent, 600, 7)
                 }
@@ -132,8 +133,8 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
                     else "SA 복귀 알림이 꺼져 있어요."
                 !state.leftSa && !prefs.includeInitial -> "SA에서 이탈한 뒤에만 자동으로 시도해요."
                 !alerts.canWarn() -> "재연결 안내 알림을 켜 주세요."
-                trial != null && !prefs.trialAllowed(simPlan(r.line.id), choice) ->
-                    "현재 SIM 구성에서 ${trial.label} 시험과 자동 허용이 필요해요."
+                trial != null && !prefs.approved(simPlan(r.line.id), choice) ->
+                    "현재 SIM 구성에서 ${choice.label} 자동 사용을 다시 허용하세요."
                 prefs.onHold(r.line.id) -> "SA 복귀 전에는 자동으로 반복하지 않아요."
                 shizukuState() != LinkState.READY -> "Shizuku가 연결되면 자동으로 시도해요."
                 r.block != null -> r.block

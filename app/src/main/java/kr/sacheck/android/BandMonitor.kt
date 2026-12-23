@@ -78,7 +78,9 @@ class BandMonitor(private val ctx: Context, private val changed: () -> Unit) {
                             RadioMeasure.from(Rat.LTE, entry.at, it.rsrp, it.timingAdvance)
                         }
                         is CellInfoNr -> (cell.cellSignalStrength as? CellSignalStrengthNr)?.let {
-                            RadioMeasure.from(Rat.NR, entry.at, it.ssRsrp, null)
+                            val raw = if (Build.VERSION.SDK_INT >= 34)
+                                runCatching { it.timingAdvanceMicros }.getOrNull() else null
+                            RadioMeasure.from(Rat.NR, entry.at, it.ssRsrp, raw)
                         }
                         else -> null
                     }

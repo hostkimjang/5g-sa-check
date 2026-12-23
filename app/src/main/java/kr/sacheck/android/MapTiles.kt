@@ -59,7 +59,7 @@ class MapTiles(context: Context, private val refresh: () -> Unit) {
             req.readTimeout = 8000
             req.instanceFollowRedirects = false
             req.useCaches = true
-            req.setRequestProperty("User-Agent", "5G-SA-Check/1.4.0 (kr.sacheck.android; +https://github.com/hostkimjang/5g-sa-check)")
+            req.setRequestProperty("User-Agent", "5G-SA-Check/${BuildConfig.VERSION_NAME} (kr.sacheck.android; +https://github.com/hostkimjang/5g-sa-check)")
             when (req.responseCode) {
                 403, 429 -> { throttled = true; return null }
                 200 -> Unit

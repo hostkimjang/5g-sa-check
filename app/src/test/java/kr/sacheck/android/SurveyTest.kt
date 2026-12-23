@@ -73,12 +73,73 @@ class SurveyTest {
         assertNull(analyzeSurvey(nr, center, points()).candidate)
         val info = RadioMeasure.from(Rat.NR, 1, -102, 8)
         assertNull(info?.ta)
+        assertEquals(8, info?.nrIndex)
         assertEquals(-102, info?.dbm)
         assertNull(RadioMeasure.from(Rat.LTE, 3, Int.MAX_VALUE, Int.MAX_VALUE))
         assertNull(RadioMeasure.from(Rat.NR, 3, 0, 0))
         assertEquals(0, RadioMeasure.from(Rat.LTE, 3, -120, 0)?.ta)
         assertEquals(lte, SurveyKey.from(line, Signal(Mode.NSA, "B3+n78", "AA", 1575)))
         assertNull(SurveyKey.from(line, Signal(Mode.LTE, "B3", null, 1575)))
+    }
+
+    private fun nrSamples(spacing: Int): List<SurveySample> = (0..9).map {
+        val angle = it * .6283
+        val distance = 185.0 + (it * 149 % 485)
+        val unit = 78.071 * 15 / spacing
+        SurveySample(position(cos(angle) * distance, sin(angle) * distance), it.toLong(), -90, null,
+            (distance / unit).roundToInt())
+    }
+
+    @Test fun nrIndexGeometryMustChooseOneScaleAndCoverTheSyntheticSite() {
+        for (spacing in listOf(15, 30, 60, 120)) {
+            val points = nrSamples(spacing)
+            val result = analyzeSurvey(nr, points[0].point, points)
+            val zone = requireNotNull(result.candidate) { "$spacing ${result.reason}" }
+            val source = center.project()
+            assertTrue(zone.nr && zone.radius in 150..500 && zone.used >= 6)
+            assertTrue(hypot(zone.center.offset(source), zone.center.y - source.y) * zone.metresPerWorld <= zone.radius)
+            assertNull(analyzeSurvey(lte, center, points).candidate)
+        }
+    }
+
+    @Test fun rejectMissingAndContradictoryNrIndicesOrPoorSurveyGeometry() {
+        val points = nrSamples(30)
+        assertNull(RadioMeasure.from(Rat.NR, 10, -98, 3847)?.nrIndex)
+        assertNull(RadioMeasure.from(Rat.NR, 10, -98, Int.MAX_VALUE)?.nrIndex)
+        assertEquals(3846, RadioMeasure.from(Rat.NR, 10, -98, 3846)?.nrIndex)
+        for (invalid in listOf(points.take(5), points.map { it.copy(nrIndex = 5) },
+            points.map { it.copy(nrIndex = 0) }, points.map { it.copy(point = center) },
+            points.mapIndexed { i, s -> s.copy(point = position(i * 50.0, 0.0)) },
+            points.mapIndexed { i, s -> s.copy(nrIndex = if (i % 2 == 0) 3600 else s.nrIndex) })) {
+            val result = analyzeSurvey(nr, center, invalid)
+            assertNull(result.candidate)
+            assertTrue(result.reason.isNotBlank())
+        }
+    }
+
+    @Test fun powerEstimatesRequireEnoughLocationsDifferentBearingsAndAClearGradient() {
+        val points = nrSamples(30).mapIndexed { i, s ->
+            val distance = s.point.distanceFrom(center)
+            val level = (-70 - 32 * kotlin.math.log10(distance / 100) + (i % 3 - 1)).roundToInt()
+            s.copy(dbm = level, nrIndex = null)
+        }
+        for (key in listOf(lte, nr)) {
+            val result = analyzeSurvey(key, points.first().point, points)
+            val zone = requireNotNull(result.candidate) { result.reason }
+            assertTrue(zone.powerOnly && zone.radius >= 250)
+            assertEquals(0, result.withTa)
+            val source = center.project()
+            assertTrue(hypot(zone.center.offset(source), zone.center.y - source.y) * zone.metresPerWorld <= zone.radius)
+        }
+        val two = analyzeSurvey(nr, center, points.take(2))
+        assertEquals(2, two.withPower)
+        assertNull(two.candidate)
+        assertTrue(two.reason.contains("6곳"))
+        for (invalid in listOf(points.take(7), points.map { it.copy(dbm = -71) },
+            points.mapIndexed { i, s -> s.copy(point = position(i * 50.0, i * 50.0)) },
+            points.mapIndexed { i, s -> s.copy(dbm = if (i % 2 == 0) -65 else -115) })) {
+            assertNull(analyzeSurvey(nr, center, invalid).candidate)
+        }
     }
 
     @Test fun staleOrSecondaryReportsNeverSupplyThePrimaryMeasurement() {

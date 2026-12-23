@@ -305,8 +305,8 @@ class MonitorService : Service() {
         val method = prefs.method(r.line.id)
         if (step == Step.FLIGHT && method != ReconnectMode.FLIGHT) return "비행기 모드 선택을 확인하세요."
         if (automatic && method.first != step) return "재연결 방식이 변경됐어요."
-        if (automatic && method.trial != null && !prefs.trialAllowed(simPlan(r.line.id), method))
-            return "현재 SIM 구성에서 수동 시험과 자동 허용을 확인하세요."
+        if (automatic && method.trial != null && !prefs.approved(simPlan(r.line.id), method))
+            return "현재 SIM 구성에서 ${method.label} 자동 사용을 다시 허용하세요."
         return prefs.limit().blocked(System.currentTimeMillis(), automatic)
     }
 
@@ -352,7 +352,7 @@ class MonitorService : Service() {
             if (plan != null && plan != simPlan(target.id)) return null
             if (flight && prefs.method(target.id) != ReconnectMode.FLIGHT) return null
             if (automatic && (!alerts.canWarn() || prefs.autoId != target.id || method != prefs.method(target.id) ||
-                    (plan != null && !prefs.trialAllowed(plan, method)))) return null
+                    (plan != null && !prefs.approved(plan, method)))) return null
             return fresh
         }
 

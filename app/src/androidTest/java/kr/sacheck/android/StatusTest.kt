@@ -202,7 +202,7 @@ class StatusTest {
         }
     }
 
-    @Test fun flightRequiresItsOwnTrialAndConsentForTheSameSlots() {
+    @Test fun flightNeverInheritsAnotherMethodAndRejectsMissingConsent() {
         val file = "flight_test_${System.nanoTime()}"
         val isolated = object : ContextWrapper(ctx) {
             override fun getSharedPreferences(name: String, mode: Int) = ctx.getSharedPreferences(file, mode)
@@ -223,12 +223,12 @@ class StatusTest {
             prefs.markTest(plan, true)
             assertFalse(prefs.setAuto(line, changed))
             assertTrue(prefs.setAuto(line, plan))
-            assertTrue(Options(isolated).trialAllowed(plan, ReconnectMode.FLIGHT))
+            assertTrue(Options(isolated).approved(plan, ReconnectMode.FLIGHT))
             assertFalse(prefs.radioAllowed(plan))
-            assertFalse(prefs.trialAllowed(changed, ReconnectMode.FLIGHT))
+            assertFalse(prefs.approved(changed, ReconnectMode.FLIGHT))
             assertTrue(prefs.reserve(7, automatic = true, flight = true))
             val restarted = Options(isolated)
-            assertTrue(restarted.trialAllowed(plan, ReconnectMode.FLIGHT))
+            assertTrue(restarted.approved(plan, ReconnectMode.FLIGHT))
             restarted.suspendInterruptedTrial()
             assertEquals(-1, restarted.autoId)
             assertFalse(restarted.tested(plan, true))
@@ -244,9 +244,85 @@ class StatusTest {
             assertTrue(restarted.setAuto(line, dataOnly = true))
             assertEquals(ReconnectMode.DATA, restarted.method(7))
             assertEquals(7, restarted.autoId)
-            assertFalse(restarted.trialAllowed(plan, ReconnectMode.FLIGHT))
+            assertFalse(restarted.approved(plan, ReconnectMode.FLIGHT))
             assertEquals(1, restarted.limit().attemptsToday)
         } finally { ctx.deleteSharedPreferences(file) }
+    }
+
+    @Test fun selectedAutomationUsesExplicitModeAndSlotsWithoutCreatingFakeTrials() {
+        val file = "direct_${System.nanoTime()}"
+        val isolated = object : ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = ctx.getSharedPreferences(file, mode)
+        }
+        val line = Line(7, "SIM 2")
+        val plan = requireNotNull(SimPlan.create(7, listOf(SimSlot(7, 1), SimSlot(8, 0))))
+        val changed = requireNotNull(SimPlan.create(7, listOf(SimSlot(7, 1))))
+        try {
+            val prefs = Options(isolated)
+            for (method in listOf(ReconnectMode.STAGED, ReconnectMode.FLIGHT)) {
+                prefs.setMethod(7, method)
+                assertEquals(-1, prefs.autoId)
+                assertFalse(prefs.setAuto(line, confirmedMode = method))
+                assertFalse(prefs.setAuto(line, plan, confirmedMode = ReconnectMode.RADIO))
+                assertFalse(prefs.setAuto(line, plan))
+                assertTrue(prefs.setAuto(line, plan, confirmedMode = method))
+                val saved = Options(isolated)
+                assertEquals(7, saved.autoId)
+                assertEquals(method, saved.method(7))
+                assertTrue(saved.approved(plan, method))
+                assertEquals(method == ReconnectMode.STAGED, saved.radioAllowed(plan))
+                assertFalse(saved.approved(plan, ReconnectMode.RADIO))
+                assertFalse(saved.approved(changed, method))
+                assertFalse(saved.tested(plan, method == ReconnectMode.FLIGHT))
+                assertFalse(saved.includeInitial)
+                assertEquals(0, saved.limit().attemptsToday)
+                saved.markTest(plan, method == ReconnectMode.FLIGHT)
+                assertTrue(saved.approved(plan, method))
+                saved.markTest(null, method == ReconnectMode.FLIGHT)
+                assertEquals(-1, saved.autoId)
+            }
+            prefs.setMethod(7, ReconnectMode.RADIO)
+            assertFalse(prefs.setAuto(line, plan, confirmedMode = ReconnectMode.RADIO))
+            prefs.setMethod(7, ReconnectMode.STAGED)
+            assertTrue(prefs.setAuto(line, plan, confirmedMode = ReconnectMode.STAGED))
+            prefs.setMethod(7, ReconnectMode.FLIGHT)
+            assertEquals(-1, prefs.autoId)
+            assertFalse(prefs.approved(plan, ReconnectMode.FLIGHT))
+            assertTrue(prefs.setAuto(line, plan, confirmedMode = ReconnectMode.FLIGHT))
+            assertTrue(prefs.reserve(7, true, flight = true))
+            prefs.suspendInterruptedTrial()
+            assertEquals(-1, prefs.autoId)
+            assertFalse(prefs.setAuto(line, plan, confirmedMode = ReconnectMode.FLIGHT))
+            prefs.finishRepair()
+            assertTrue(prefs.setAuto(line, plan, confirmedMode = ReconnectMode.FLIGHT))
+            isolated.getSharedPreferences(file, 0).edit().putString("auto_scope", "oldFirmware").apply()
+            assertFalse(prefs.approved(plan, ReconnectMode.FLIGHT))
+        } finally { ctx.deleteSharedPreferences(file) }
+    }
+
+    @Test fun previousBuildApprovalRequiresExistingTrialOnUpgrade() {
+        val file = "legacy_auto_${System.nanoTime()}"
+        val isolated = object : ContextWrapper(ctx) {
+            override fun getSharedPreferences(name: String, mode: Int) = ctx.getSharedPreferences(file, mode)
+        }
+        try {
+            val plan = requireNotNull(SimPlan.create(7, listOf(SimSlot(7, 1))))
+            val store = isolated.getSharedPreferences(file, 0)
+            store.edit().putString("method7", "FLIGHT").putString("auto_sims", plan.key)
+                .putInt("auto", 7).putBoolean("auto_flight", true).apply()
+            assertFalse(Options(isolated).approved(plan, ReconnectMode.FLIGHT))
+            store.edit().putString("flight_trial", "${Build.VERSION.INCREMENTAL}/${plan.key}").apply()
+            assertTrue(Options(isolated).approved(plan, ReconnectMode.FLIGHT))
+            store.edit().putString("flight_trial", "old").apply()
+            assertFalse(Options(isolated).approved(plan, ReconnectMode.FLIGHT))
+        } finally { ctx.deleteSharedPreferences(file) }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun aboutVersionMatchesTheInstalledPackage() {
+        val installed = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        assertEquals("v${installed.versionName}", installedVersion)
+        assertEquals("5G SA 체크 $installedVersion · 빌드 ${installed.longVersionCode}", versionInfo)
     }
 
     @Test fun flightWarningCancelsAndNamesAllSims() {

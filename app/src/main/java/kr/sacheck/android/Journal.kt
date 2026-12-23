@@ -11,8 +11,11 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /** All writes, live interval accounting and queries share one ordered background queue. */
-class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 4) {
+class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 5) {
     private val cacheFolder = MapTiles.directory(context)
+    private val parks by lazy {
+        context.assets.open(PARK_FILE).bufferedReader().useLines { lines -> lines.map(Station::park).toList() }
+    }
     private val bandChanges = BandTransitions()
     private val observations = ObservationTracker()
     private val survey = SurveyRecorder()
@@ -32,12 +35,14 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         db.execSQL("CREATE INDEX event_time ON events(at)")
         ObservationStore.create(db)
         SurveyStore.create(db)
+        StationStore.create(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE spans ADD COLUMN band TEXT")
         if (oldVersion < 3) ObservationStore.create(db)
         if (oldVersion < 4 && newVersion >= 4) SurveyStore.create(db)
+        if (oldVersion < 5 && newVersion >= 5) StationStore.create(db)
     }
 
     private fun segment(wall: Long, mono: Long): Segment? {
@@ -93,6 +98,7 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                         db.delete("events", "at < ?", cutoff)
                         db.delete("observations", "at < ?", cutoff)
                         db.delete("survey", "at < ?", cutoff)
+                        db.delete("stations", "added < ?", cutoff)
                         lastPurge = wall
                     }
                     db.setTransactionSuccessful()
@@ -155,6 +161,29 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         }
     }
 
+    internal fun stations(visit: Observation, area: Candidate?, done: (StationLayer?) -> Unit) {
+        io.execute {
+            val result = runCatching {
+                StationStore.layer(readableDatabase, visit, area, dayStart(System.currentTimeMillis(), 30), parks)
+            }.getOrNull()
+            main.post { done(result) }
+        }
+    }
+
+    internal fun addStations(stations: List<Station>, done: (Int?) -> Unit) {
+        io.execute {
+            val count = runCatching { StationStore.add(writableDatabase, stations, System.currentTimeMillis()) }.getOrNull()
+            main.post { done(count) }
+        }
+    }
+
+    internal fun deleteStations(done: (Boolean) -> Unit) {
+        io.execute {
+            val ok = runCatching { writableDatabase.delete("stations", null, null) }.isSuccess
+            main.post { done(ok) }
+        }
+    }
+
     fun clear(onlyCells: Boolean = false, done: (Boolean) -> Unit) {
         val wall = System.currentTimeMillis()
         val mono = SystemClock.elapsedRealtime()
@@ -165,6 +194,7 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                 try {
                     db.delete("observations", null, null)
                     db.delete("survey", null, null)
+                    db.delete("stations", null, null)
                     if (!onlyCells) {
                         db.delete("events", null, null)
                         db.delete("spans", null, null)
