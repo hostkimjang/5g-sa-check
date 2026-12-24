@@ -134,8 +134,42 @@ fun MainActivity.statistics(left: LinearLayout, right: LinearLayout) {
             recovery.label("실행 실패 ${s.failed}회  ·  미복귀 ${s.stayed}회  ·  확인 불가 ${s.unverified}회", 13, muted, top = 10)
         }
         recovery.label("자연 복귀는 SA 이탈 후 앱 재연결이나 데이터 꺼짐, 비행기 모드가 기록되지 않은 경우예요. 1.2.0부터 집계해요. 조작 뒤 SA가 보여도 이동이나 자연 복귀의 영향일 수 있어요.", 13, muted, top = 14)
+        radioTimingCard(right, s)
         if (s.recent.isNotEmpty()) history(right, s.recent, "최근 기록", HISTORY_PREVIEW)
     }
+}
+
+internal fun MainActivity.radioTimingCard(parent: LinearLayout, stats: Stats) {
+    val record = stats.latestRadio ?: return
+    val timing = record.event.radioTiming ?: return
+    val card = parent.card()
+    val stamp = SimpleDateFormat("M/d HH:mm:ss", Locale.KOREA).format(Date(record.at))
+    card.label("무선 재시작 시간", 18, ink, 700)
+    card.label("최근 측정  ·  ${record.line.label}  ·  $stamp", 13, muted, top = 5)
+    val summary = card.put(row(), top = 14)
+    summary.put(text("연결 복구까지", 14, muted, 600), weight = 1f)
+    summary.put(text(radioSeconds(timing.totalMs), 23, accent, 750))
+    val bar = card.put(row(), top = 8, h = 11.dp)
+    bar.background = shape(faint, 7)
+    bar.clipToOutline = true
+    fun part(color: Int, title: String, ms: Long) {
+        if (ms > 0) bar.put(View(this).apply { setBackgroundColor(color) }, weight = ms.toFloat(), h = -1)
+        val line = card.put(row(), top = 10)
+        line.dot(color)
+        line.put(text(title, 14, ink), left = 8, weight = 1f)
+        line.put(text(radioSeconds(ms), 14, ink, 650))
+    }
+    part(markColor(Mode.LTE), "요청 → 무선 전원 꺼짐", timing.offMs)
+    part(markColor(Mode.SA), "꺼짐 → 데이터 연결", timing.reconnectMs)
+    val gap = card.put(col(), top = 14).apply {
+        background = shape(soft, 14)
+        pad(13, 10)
+    }
+    gap.label(timing.gapLabel, 15, accent, 700)
+    stats.meanRadioGap?.let { mean ->
+        gap.label("선택 기간 평균 ${radioSeconds(mean)}  ·  ${stats.gapCount}회 측정", 13, muted, top = 3)
+    }
+    card.label("연결 공백은 휴대폰이 데이터 끊김과 복구를 모두 알렸을 때만 계산해요. VPN이나 앱의 인터넷 복구 시각은 다를 수 있어요.", 13, muted, top = 10)
 }
 
 private fun MainActivity.dailyChart(left: LinearLayout, s: Stats) {
@@ -253,6 +287,10 @@ private fun MainActivity.historyRows(card: LinearLayout, records: List<Record>, 
         val sim = if (item.event.type == EventType.BAND_CHANGE)
             "${item.event.mode.statsLabel} · ${item.line.label}" else item.line.label
         block.label(sim, 12, muted, top = 3).single()
+        item.event.radioTiming?.let {
+            block.label(it.gapLabel, 13, accent, 650, top = 6)
+            block.label(it.summary, 12, muted, top = 2)
+        }
         r.put(text(fmt.format(Date(item.at)), 12, muted), left = 5)
         if (item.located) {
             r.icon(Glyph.PIN, accent, 17, 5).contentDescription = "밴드 변경 위치"

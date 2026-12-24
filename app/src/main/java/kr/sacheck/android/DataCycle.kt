@@ -25,6 +25,9 @@ object CycleResult {
     const val VERIFY_FLIGHT = 13
     const val VERIFY_LINES = 14
     const val FLIGHT_UNSUPPORTED = 15
+    const val PLAN_CHANGED = 16
+    const val CALL_CHANGED = 17
+    const val LINE_UNCONFIRMED = 18
 
     fun message(code: Int): String = when (code) {
         OK -> "데이터를 다시 켰어요. 90초간 SA 확인 중입니다."
@@ -35,7 +38,10 @@ object CycleResult {
         VERIFY_RADIO -> "회선 복구를 확인하지 못했어요. 원래 SIM의 무선 전원과 망 등록을 확인하세요."
         RADIO_BLOCKED -> "회선 구성, 망 등록이나 통화 상태가 바뀌어 무선 재시작을 보류했어요."
         RADIO_REJECTED -> "망 등록 해제를 확인하지 못했어요. 회선은 다시 연결돼 있습니다."
-        PEER_CHANGED -> "보조 SIM의 등록 유지나 회선 구성을 확인하지 못했어요. 두 SIM을 확인하세요."
+        PEER_CHANGED -> "재시작 중 보조 SIM의 수신이나 통화 대기 상태를 계속 확인할 수 없었어요. 두 SIM을 확인하세요."
+        PLAN_CHANGED -> "재연결 뒤 SIM 구성이나 데이터 회선이 달라졌어요. SIM 관리자를 확인하세요."
+        CALL_CHANGED -> "재연결 뒤 데이터 SIM이 통화 대기 상태가 아니에요."
+        LINE_UNCONFIRMED -> "재연결 뒤 원래 데이터 회선과 SIM 상태를 확인하지 못했어요. 재연결 진단을 확인하세요."
         RADIO_UNSUPPORTED -> "이 기기에서는 회선별 무선 제어를 확인할 수 없어요. 데이터 재연결을 이용하세요."
         FLIGHT_BLOCKED -> "비행기 모드를 바꾸지 않았어요. 모든 SIM의 등록·통화 상태와 기본 데이터 회선을 확인하세요."
         FLIGHT_REJECTED -> "비행기 모드가 켜진 것을 확인하지 못했어요. 현재는 꺼져 있어요."

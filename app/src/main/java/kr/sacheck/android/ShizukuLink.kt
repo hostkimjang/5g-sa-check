@@ -25,13 +25,14 @@ fun shizukuState(): LinkState = runCatching {
 }.getOrDefault(LinkState.STOPPED)
 
 /** One short-lived binding per attempt. Recheck the UI consent and the SIM after binding. */
-class ShizukuLink(
+internal class ShizukuLink(
     ctx: Context, private val target: Int, private val stillAllowed: () -> Boolean,
     private val inspectOnly: Boolean = false,
     private val plan: SimPlan? = null,
     private val flight: Boolean = false,
     private val restoreOnly: Boolean = false,
     private val allowRadioOff: (() -> Boolean)? = null,
+    private val radioTiming: ((RadioTimes) -> Unit)? = null,
     private val result: (Int) -> Unit
 ) : ServiceConnection {
     private val main = Handler(Looper.getMainLooper())
@@ -45,7 +46,7 @@ class ShizukuLink(
         else -> "data_cycle"
     }
     private val args = Shizuku.UserServiceArgs(ComponentName(ctx, DataCycleService::class.java))
-        .tag(serviceTag).processNameSuffix(serviceTag).daemon(true).version(4)
+        .tag(serviceTag).processNameSuffix(serviceTag).daemon(true).version(5)
     private fun interrupted() = when {
         !sent || inspectOnly -> CycleResult.UNAVAILABLE
         flight -> CycleResult.VERIFY_FLIGHT
@@ -54,7 +55,14 @@ class ShizukuLink(
     }
     private val timeout = Runnable { finish(interrupted()) }
 
+    @Volatile private var timing: RadioTimes? = null
     private val gate = object : IRadioGuard.Stub() {
+        override fun onRadioTiming(request: Long, detached: Long, online: Long) {
+            if (plan != null && !flight && !inspectOnly && !restoreOnly) {
+                timing = RadioTimes(request, detached, online)
+            }
+        }
+
         override fun allowOff(): Boolean {
             // Read the app's route (including per-app VPNs) and latest settings on the
             // service's main looper. Restoration must never depend on this callback.
@@ -119,6 +127,7 @@ class ShizukuLink(
         // A timeout must not kill a helper that may still be restoring power.
         runCatching { Shizuku.unbindUserService(args, this,
             code != CycleResult.VERIFY_RADIO && code != CycleResult.VERIFY_FLIGHT) }
+        timing?.let { radioTiming?.invoke(it) }
         result(code)
     }
 }

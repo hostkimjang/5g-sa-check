@@ -60,9 +60,9 @@ class DataCycleService(private val app: Context) : IDataCycle.Stub() {
     @Synchronized
     override fun restartRadio(subscriptionId: Int, slots: IntArray, guard: IRadioGuard): Int =
         withRadio(SimPlan.decode(subscriptionId, slots), guard) { radio ->
-            val result = restartRadio(radio)
-            if (result == CycleResult.OK && !runCatching { radio.intact() }.getOrDefault(false))
-                CycleResult.PEER_CHANGED else result
+            restartRadio(radio) { times ->
+                guard.onRadioTiming(times.request, times.detached, times.online)
+            }
         }
 
     @Synchronized

@@ -75,6 +75,12 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
     var recovered = 0
     var unassisted = 0
     var radioAttempts = 0
+    internal var latestRadio: Record? = null
+        private set
+    var gapCount = 0
+        private set
+    private var gapTotalMs = 0L
+    val meanRadioGap get() = if (gapCount > 0) gapTotalMs / gapCount else null
     var flightAttempts = 0
     var afterRadio = 0
     var peerAlerts = 0
@@ -143,6 +149,13 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
         if (r.line.id >= 0) lines.putIfAbsent(r.line.id, r.line)
         if (filter != null && r.line.id != filter) return
         if (recent.size < HISTORY_LIMIT && r.event.type != EventType.LOSS) recent.add(r)
+        r.event.radioTiming?.let { timing ->
+            if (latestRadio == null) latestRadio = r
+            timing.gapMs?.let { gap ->
+                gapTotalMs += gap
+                gapCount++
+            }
+        }
         when (r.event.type) {
             EventType.BAND_CHANGE -> {
                 bandChanges++
@@ -201,7 +214,7 @@ fun Event.description(): String = when (type) {
     EventType.FLIGHT_TOGGLED -> "비행기 모드 해제 · 모든 SIM 망 등록 확인"
     EventType.FLIGHT_STILL_LOW -> "비행기 모드 해제 90초 뒤에도 ${mode.mark}"
     EventType.FLIGHT_UNVERIFIED -> "비행기 모드 해제 뒤 SA 확인 불가"
-    EventType.FAILED -> "재연결 실패 · $note"
+    EventType.FAILED -> if (radioTiming != null) note.substringBefore('\n') else "재연결 실패 · $note"
     EventType.RECOVERED -> "${note.ifBlank { "데이터" }} 재연결 뒤 SA 관측 · ${observationDelay(duration)}"
     EventType.STILL_LOW -> "${note.ifBlank { "데이터" }} 재연결 90초 뒤에도 ${mode.mark}"
     EventType.INTERRUPTED -> "비행기 모드로 데이터 재연결 결과 확인 중단"
@@ -209,14 +222,16 @@ fun Event.description(): String = when (type) {
         if (duration < 0) "" else " · ${observationDelay(duration)}"
     EventType.UNVERIFIED -> "재연결 결과 확인 불가"
     EventType.SKIPPED -> "재연결 건너뜀"
-    EventType.RADIO_TOGGLED -> "무선 재시작 · 망 재등록 확인 · ${observationDelay(duration)}"
+    EventType.RADIO_TOGGLED -> radioTiming?.let { "무선 재등록 확인 · ${radioSeconds(it.totalMs)}" }
+        ?: "무선 재시작 · 망 재등록 확인 · ${observationDelay(duration)}"
     EventType.RADIO_SA -> if (duration < 1000) "$note 무선 재시작 · 망 재등록 직후 SA 확인"
         else "$note 무선 재시작 · 재등록 ${formatDuration(duration)} 뒤 SA 확인"
     EventType.RADIO_STILL_LOW -> "$note 무선 재시작 · 재등록 90초 뒤에도 ${mode.mark}"
     EventType.RADIO_UNVERIFIED -> "무선 재시작 뒤 SA 확인 불가"
     EventType.RADIO_INTERRUPTED -> "비행기 모드로 무선 재시작 결과 확인 중단"
     EventType.RADIO_RESTORED -> "원래 회선의 무선 전원과 등록 확인"
-    EventType.RADIO_PEER_LOSS -> "회선 구성 또는 보조 SIM 등록 변동 · 자동 재연결 중지"
+    EventType.RADIO_PEER_LOSS -> if (radioTiming != null) note.substringBefore('\n')
+        else "회선 구성 또는 보조 SIM 등록 변동 · 자동 재연결 중지"
     EventType.FOLLOW_UP_CANCELLED -> if (note.isBlank()) "조건이 바뀌어 2단계 무선 재시작 취소"
         else "2단계 무선 재시작 취소 · $note"
 }

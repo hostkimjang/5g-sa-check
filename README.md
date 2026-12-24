@@ -2,11 +2,11 @@
 
 **상단바에서 SA · NSA · LTE를 확인하고, 5G SA를 벗어난 뒤 얼마나 지나서 돌아왔는지 기록하는 안드로이드 앱입니다.** 듀얼 SIM에서는 현재 데이터를 쓰는 회선을 따라갑니다.
 
-[**안정판 v1.1.1 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.1/5G-SA-Check-1.1.1.apk) · [**시험판 v1.7.0 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.7.0/5G-SA-Check-1.7.0.apk) · [변경 내역](https://github.com/hostkimjang/5g-sa-check/releases) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
+[**안정판 v1.1.1 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.1.1/5G-SA-Check-1.1.1.apk) · [**시험판 v1.7.1 APK**](https://github.com/hostkimjang/5g-sa-check/releases/download/v1.7.1/5G-SA-Check-1.7.1.apk) · [변경 내역](https://github.com/hostkimjang/5g-sa-check/releases) · [사용 안내](docs/GUIDE.md) · [빌드와 검증](docs/BUILD.md)
 
 Android 12 이상 · 전화 기능이 있는 기기 · 한국어 · 지도 기능 선택 사용
 
-> [**v1.7.0 시험판**](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.7.0)에서는 자동 1단계 후 모바일 VPN 경로가 복구되는 동안 2단계를 기다립니다. **통계 → 셀·채널 이력**에서 각 시점에 저장한 기지국 추정 위치를 열 수 있습니다.
+> [**v1.7.1 시험판**](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.7.1)은 2단계에서 데이터 SIM의 무선 전원이 꺼진 걸 확인하면 별도 대기 없이 다시 켭니다. **통계 → 무선 재시작 시간**에서 전원 꺼짐까지 걸린 시간과 데이터 복구 시간, 휴대폰이 보고한 연결 공백을 확인하세요.
 >
 > 자동 재연결은 기본으로 꺼져 있습니다. 단계별 재연결과 비행기 모드는 방식별로 허용해야 합니다. **비행기 모드는 모든 SIM의 전화·문자·데이터를 일시 중단합니다.**
 
@@ -117,6 +117,8 @@ v1.3.0부터 **설정 → 재연결**에서 **자동 재연결 간격**과 **하
 ### 데이터 SIM만 다시 망에 등록하려면
 
 무선 재시작은 해당 데이터 SIM을 지정해 요청합니다. 통화·문자·데이터가 잠시 끊기고 보조 SIM에도 영향을 줄 수 있습니다. 국내 통신사망과 듀얼 SIM 실기기에서의 동작은 아직 확인하지 못했습니다.
+
+2단계는 모바일 데이터 설정을 다시 끄지 않습니다. 기기가 무선 전원을 끄는 과정에서 데이터가 먼저 끊길 수 있습니다. v1.7.1부터 무선 전원 꺼짐을 확인한 뒤 기다리던 1.3초를 없앴습니다. **무선 재시작** 단독 방식에도 적용됩니다. [측정값과 자동 중지 사유 읽기](docs/GUIDE.md#무선-재시작-시간-읽기)
 
 1. 통화와 중요한 전송이 없을 때 **설정 → 재연결 진단**에서 회선, Shizuku와 무선 제어 지원 여부를 확인합니다.
 2. **무선 재시작** 단독 방식을 자동으로 쓸 때는 LTE·NSA에서 **무선 재시작 시험**이 필요합니다. 망 등록과 각 SIM의 전화·문자 수신을 확인하세요. **단계별 재연결**의 수동 시험은 선택 사항입니다.

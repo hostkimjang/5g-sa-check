@@ -87,7 +87,22 @@ internal class SubscriptionRadio(
         setPower.invoke(service, target.id, true)
     }
 
-    fun intact(): Boolean = sameSims() && peersReady() && idle(manager)
+    override fun registration(): RadioRegistration {
+        val current = context.simPlan(target.id)
+        val default = SubscriptionManager.getDefaultDataSubscriptionId()
+        val active = SubscriptionManager.getActiveDataSubscriptionId()
+        return when {
+            !peersReady() -> RadioRegistration.PEER_LOST
+            !idle(manager) -> RadioRegistration.BUSY
+            current == null || !SubscriptionManager.isValidSubscriptionId(default) ->
+                RadioRegistration.UNAVAILABLE
+            current != plan || default != target.id -> RadioRegistration.PLAN_CHANGED
+            !targetOnline() -> RadioRegistration.DATA_LOST
+            !SubscriptionManager.isValidSubscriptionId(active) -> RadioRegistration.ACTIVE_PENDING
+            active != target.id -> RadioRegistration.PLAN_CHANGED
+            else -> RadioRegistration.READY
+        }
+    }
     override fun pause(ms: Long) = SystemClock.sleep(ms)
     override fun elapsed() = SystemClock.elapsedRealtime()
 

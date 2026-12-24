@@ -48,7 +48,12 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
             state.feedback.isNotBlank() || prefs.pendingRestore >= 0) {
             val card = left.card()
             when {
-                state.cycling -> card.label("${state.step?.label} 중이에요.", 16, accent, 650)
+                state.cycling -> {
+                    card.label("${state.step?.label} 중이에요.", 16, accent, 650)
+                    if (state.step?.radio == true) {
+                        card.label("데이터가 먼저 끊길 수 있어요. 무선 전원이 꺼진 걸 확인하면 바로 다시 켜요.", 14, muted, top = 5)
+                    }
+                }
                 prefs.flightPending -> flightRepair(card)
                 prefs.radioPending -> radioRepair(card)
                 prefs.pendingRestore >= 0 -> {

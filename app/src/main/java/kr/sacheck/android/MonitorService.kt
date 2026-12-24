@@ -53,6 +53,7 @@ class MonitorService : Service() {
     private var configRevision = 0
     private var deadline = 0L
     private var cycling = false
+    private var continuity: RadioContinuity? = null
     private var exiting = false
     private var feedback = ""
     private var offerFlightSettings = false
@@ -92,7 +93,9 @@ class MonitorService : Service() {
                 promote(false)
                 started = true
                 prefs.monitoring = true
-                val reader = Radio(this, flightChanged = { tick() }) {
+                val reader = Radio(this, flightChanged = { tick() }, dataConnection = { id, connected ->
+                    continuity?.observe(id, connected, SystemClock.elapsedRealtime())
+                }) {
                     if (!exiting && !main.hasCallbacks(change)) main.postDelayed(change, 350)
                 }
                 radio = reader
@@ -369,6 +372,7 @@ class MonitorService : Service() {
         val revision = configRevision
         var reservedAt = 0L
         var startedAt = 0L
+        var radioTimes: RadioTimes? = null
         fun stillSafe(): Reading? {
             if (exiting || !prefs.monitoring || revision != configRevision ||
                 tracker.flightCount != flightCount || tracker.saCount != saCount ||
@@ -400,6 +404,7 @@ class MonitorService : Service() {
                 if (reserved) {
                     reservedAt = prefs.limit().lastTry
                     startedAt = SystemClock.elapsedRealtime()
+                    if (step.radio) continuity = RadioContinuity(target.id)
                     tracker.startingAttempt()
                     val event = Event(if (automatic) EventType.AUTO else EventType.MANUAL, fresh.mode,
                         note = if (twoSteps) ReconnectMode.STAGED.name else step.name)
@@ -407,17 +412,24 @@ class MonitorService : Service() {
                 }
                 reserved
             }
-        }, plan = plan?.takeIf { step.needsPlan }, flight = flight, allowRadioOff = {
+        }, plan = plan?.takeIf { step.needsPlan }, flight = flight, radioTiming = { radioTimes = it }, allowRadioOff = {
             reservedAt > 0 && prefs.pendingRestore == target.id &&
                 (if (flight) prefs.flightPending else prefs.radioPending && prefs.pendingSlot == plan?.target?.slot) &&
                 stillSafe() != null
         }) { response ->
             cycling = false
             activeStep = null
+            val now = SystemClock.elapsedRealtime()
+            val timing = radioTimes?.takeIf { it.request >= startedAt }?.let { continuity?.measured(it, now) }
+            continuity = null
+            val restoredPlan = if (step.needsPlan && response == CycleResult.OK) simPlan(target.id) else null
             val code = when {
-                !flight || response != CycleResult.OK -> response
+                response != CycleResult.OK -> response
+                step.radio && restoredPlan == null -> CycleResult.LINE_UNCONFIRMED
+                step.radio && restoredPlan != plan -> CycleResult.PLAN_CHANGED
+                !flight -> response
                 airplane() || tracker.flightCount - flightCount > 1 -> CycleResult.VERIFY_FLIGHT
-                simPlan(target.id) != plan -> CycleResult.VERIFY_LINES
+                restoredPlan != plan -> CycleResult.VERIFY_LINES
                 else -> response
             }
             val success = code == CycleResult.OK
@@ -430,10 +442,11 @@ class MonitorService : Service() {
                 tracker.skip()
                 prefs.hold(target.id, AutoHold.UNVERIFIED)
             }
-            if (uncertain || (step.needsPlan && reserved && !success && prefs.autoId == target.id))
+            val stopped = prefs.autoId == target.id && (uncertain || step.needsPlan && reserved && !success)
+            if (uncertain || stopped)
                 prefs.setAuto(Line.NONE)
             if (reserved && step.needsPlan) {
-                if (!success || interrupted || simPlan(target.id) != plan) prefs.markTest(null, flight)
+                if (!success || interrupted || restoredPlan != plan) prefs.markTest(null, flight)
                 else if (!automatic) prefs.markTest(plan, flight)
             }
             if (reserved && !uncertain) prefs.confirmed()
@@ -452,8 +465,13 @@ class MonitorService : Service() {
                 code == CycleResult.PEER_CHANGED -> EventType.RADIO_PEER_LOSS
                 else -> EventType.FAILED
             }
-            val now = SystemClock.elapsedRealtime()
+            if (step.radio && stopped) {
+                val sawSa = timing != null && current.line.id == target.id && current.mode == Mode.SA &&
+                    tracker.saCount > saCount && tracker.flightCount == flightCount && !airplane()
+                feedback = (if (sawSa) "SA를 감지했어요. " else "") + "자동 재연결을 중지했어요. $feedback"
+            }
             val event = Event(type, attempt.mode, if (reserved) now - startedAt else 0, feedback)
+                .withRadioTiming(timing.takeUnless { interrupted })
             if (interrupted) feedback = event.description()
             if (reserved) journal.track(if (exiting) null else current, listOf(event), target)
             if (!exiting && tracker.line == target.id && reserved) {

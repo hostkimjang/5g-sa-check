@@ -84,9 +84,19 @@ v1.2.0의 **무선 재시작**은 [Shizuku UserService](https://github.com/Rikka
 이 기능은 비공개 인터페이스에 의존합니다. 제조사나 OS 버전에 따라 호출이 거부되거나 보조 SIM의 수신도 끊길 수 있습니다. 앱은 [여러 전화 객체의 전원을 함께 바꾸는 경로](https://android.googlesource.com/platform/packages/services/Telephony/+/refs/heads/android17-release/src/com/android/phone/PhoneInterfaceManager.java#3042)를 쓰지 않습니다. 회선별 제어가 막혀도 비행기 모드, 전체 모뎀 재시작, SIM 비활성화, 밴드 고정으로 대체하지 않습니다.
 
 1. **실행 전**에는 기본 데이터 SIM과 실제 데이터 SIM이 일치해야 합니다. [활성 회선 목록](https://developer.android.com/reference/android/telephony/SubscriptionManager#getCompleteActiveSubscriptionInfoList())에서 회선과 슬롯 조합을 확인합니다. 대상 회선의 데이터 등록과 각 보조 회선의 셀룰러 등록, 통화 상태, 비행기 모드와 인터넷 경로를 확인합니다. 전원을 끄기 직전에도 앱에서 조건을 다시 읽습니다.
-2. **꺼짐 확인**에는 최대 20초를 둡니다. 무선 전원이 꺼지고 [서비스 상태](https://developer.android.com/reference/android/telephony/ServiceState#STATE_POWER_OFF)가 전원 꺼짐이며 셀룰러 패킷 등록이 사라져야 합니다. 정상이라면 약 1.3초 더 기다립니다. 보조 회선의 등록에 이상이 감지되면 즉시 원래 회선의 전원을 켜도록 요청하고 지연된 꺼짐도 확인합니다.
+2. **꺼짐 확인**에는 최대 20초를 둡니다. 무선 전원이 꺼지고 [서비스 상태](https://developer.android.com/reference/android/telephony/ServiceState#STATE_POWER_OFF)가 전원 꺼짐이며 셀룰러 패킷 등록이 사라져야 합니다. v1.7.1부터 꺼짐 확인 사이의 대기를 250ms에서 100ms로 줄이고 확인 뒤 추가로 기다리던 1.3초를 없앴습니다. 보조 회선의 등록에 이상이 감지되면 즉시 원래 회선의 전원을 켜도록 요청하고 지연된 꺼짐도 확인합니다.
 3. **복구**는 처음 선택한 회선과 슬롯만 대상으로 전원 켜기를 최대 3번 시도합니다. 비행기 모드가 켜지거나 슬롯이 바뀌면 전원을 제어하지 않습니다. 원래 회선의 전원 켜짐, 패킷 등록, 데이터 활성화와 연결을 확인합니다. 결과가 불확실하면 후속 시도를 막고 [회선 복구 안내](GUIDE.md#무선-재시작-시험과-회선-복구)를 표시합니다.
 4. **SA 관측**은 재등록 확인 후 최대 90초입니다. LTE로 재등록된 경우도 구분해서 표시합니다. 기기가 보고하는 상태만 확인할 수 있어 통신사 코어망의 실제 가입자 등록 해제 메시지나 다른 SIM의 모든 순간적인 수신 중단을 확인할 수는 없습니다.
+
+### 데이터가 먼저 끊겨 보이는 이유
+
+2단계와 단독 무선 재시작은 대상 SIM의 무선 전원을 끄도록 바로 요청합니다. 모바일 데이터 설정을 먼저 끄는 동작은 1단계에서만 합니다. [Android 17의 무선 전원 종료 처리](https://android.googlesource.com/platform/frameworks/opt/telephony/+/refs/heads/android17-release/src/java/com/android/internal/telephony/ServiceStateTracker.java#4198)는 기기가 전원을 끄기 전에 데이터 연결부터 정리할 수 있습니다. 이 과정에 [10초 제한 시간](https://android.googlesource.com/platform/frameworks/opt/telephony/+/refs/heads/android17-release/src/java/com/android/internal/telephony/ServiceStateTracker.java#237)이 있는 경로도 있습니다. 정리가 끝나면 더 빨리 진행할 수 있습니다. 이 값으로 특정 기기의 지연 시간이나 원인을 단정할 수는 없습니다.
+
+앱은 데이터가 끊겼다는 알림만으로 전원을 다시 켜지 않습니다. 아직 전원이 켜져 있을 때 복구를 요청하면 그 요청을 기기가 무시하고 뒤늦게 꺼질 수 있습니다. 정상 경로에서는 꺼짐을 확인하는 즉시 복구로 넘어갑니다. 슬롯과 비행기 모드 검사는 그대로 수행하며 켜기 재시도 중에는 다시 끄지 않습니다.
+
+망 등록과 데이터 연결을 확인한 후에도 활성 데이터 회선 ID가 아직 유효하지 않을 수 있습니다. SIM·슬롯 목록과 기본 회선이 그대로이고 다른 SIM의 등록, 대상 회선의 연결과 통화 대기 상태가 확인될 때에만 200ms 간격으로 최대 2초 동안 다시 읽습니다. 무선 전원은 건드리지 않습니다. 다른 유효한 데이터 회선이나 보조 SIM 등록 이상을 확인했을 때는 기다리지 않고 자동 사용을 중단합니다.
+
+[무선 재시작 시간](GUIDE.md#무선-재시작-시간-읽기)은 앱과 Shizuku 서비스에서 같은 단조 시계로 잽니다. 전원 복구 후 구간별 시각을 앱에 전달하고 앱은 각 구간의 길이만 기존 이벤트 기록에 덧붙입니다. [데이터 연결 상태 알림](https://developer.android.com/reference/android/telephony/TelephonyCallback.DataConnectionStateListener)으로 대상 회선의 끊김과 복구가 한 차례 뚜렷하게 확인되고 그 사이에 꺼짐 확인이 있어야 연결 공백을 표시합니다. 측정을 위해 외부 서버에 접속하지 않습니다. SA 복귀, 실제 앱의 인터넷 사용 가능 시점과 VPN 복구는 별개입니다.
 
 ### 자동 1단계 후 VPN 경로가 잠시 사라질 때
 

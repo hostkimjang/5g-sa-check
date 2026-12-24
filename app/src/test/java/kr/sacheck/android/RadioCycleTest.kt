@@ -31,6 +31,7 @@ class RadioCycleTest {
         val onTimes = mutableListOf<Long>()
         var allow = true
         var peerDownAt: Long? = null
+        var registrationAt: (Long) -> RadioRegistration = { RadioRegistration.READY }
         var offAt = 250L
         var onAt = 0L
         var writeRejected = false
@@ -38,7 +39,13 @@ class RadioCycleTest {
         var restoreErrors = 0
         var pauseFailure = false
         override fun ready() = allow
-        override fun peersReady() = peerDownAt?.let { now != it } ?: true
+        override fun peersReady(): Boolean {
+            // Trigger a single bad sample even if the polling cadence changes.
+            if (peerDownAt?.let { now >= it } != true) return true
+            peerDownAt = null
+            return false
+        }
+        override fun registration() = registrationAt(now)
         override fun targetOff() = now >= offAt && off != 0
         override fun targetOnline() = on > restoreErrors && now >= onAt
         override fun turnOff(): Boolean {
@@ -53,7 +60,7 @@ class RadioCycleTest {
         }
         override fun elapsed() = now
         override fun pause(ms: Long) {
-            if (pauseFailure && ms == 260L) throw InterruptedException()
+            if (pauseFailure && on == 0) throw InterruptedException()
             now += ms
         }
     }
@@ -90,12 +97,70 @@ class RadioCycleTest {
     @Test fun aPeerLossRequestsOnImmediatelyAndWatchesForALateDetach() {
         val p = Port().apply { peerDownAt = 250; offAt = Long.MAX_VALUE }
         assertEquals(CycleResult.PEER_CHANGED, restartRadio(p))
-        assertEquals(250L, p.onTimes.first())
+        assertTrue(p.onTimes.first() in 250L..349L)
         assertTrue(p.now >= 20_000)
         val delayed = Port().apply { peerDownAt = 250; offAt = 11_000 }
         assertEquals(CycleResult.PEER_CHANGED, restartRadio(delayed))
-        assertEquals(listOf(250L, 11_000L), delayed.onTimes)
+        assertTrue(delayed.onTimes.first() in 250L..349L)
+        assertEquals(2, delayed.onTimes.size)
+        assertEquals(11_000L, delayed.onTimes.last())
         assertEquals(1, delayed.off)
+    }
+    @Test fun noAdditionalSleepBetweenConfirmedPowerOffAndRestore() {
+        for (millis in listOf(0L, 1, 99, 100, 250, 10_000, 10_051, 19_900, 19_999, 20_000)) {
+            val port = Port().apply { offAt = millis; onAt = millis + 3200 }
+            var times: RadioTimes? = null
+            assertEquals(CycleResult.OK, restartRadio(port) { times = it })
+            assertEquals(1, port.off)
+            val requestOn = port.onTimes.single()
+            assertTrue("detached after $millis ms, ON at $requestOn", requestOn in millis..millis + 99)
+            assertEquals(requestOn, times?.detached)
+            assertEquals(0L, times?.request)
+            assertEquals(port.now, times?.online)
+            assertTrue(port.now >= port.onAt)
+        }
+    }
+    @Test fun timingFailureNeverChangesTheOutcomeOrDelaysRestoration() {
+        for (problem in listOf(false, true)) {
+            val port = Port().apply { offAt = 1000; onAt = 4000; if (problem) peerDownAt = 500 }
+            var at = -1L
+            val result = restartRadio(port) {
+                at = port.now
+                throw IllegalStateException("timing observer unavailable")
+            }
+            assertEquals(if (problem) CycleResult.PEER_CHANGED else CycleResult.OK, result)
+            assertEquals(4000L, at)
+            assertEquals(1000L, port.onTimes.last())
+        }
+    }
+    @Test fun onlyMissingActiveIdMaySettleAfterConnectionWithoutAnotherPowerWrite() {
+        val recovered = Port().apply {
+            offAt = 100
+            onAt = 1600
+            registrationAt = { if (it < 2200) RadioRegistration.ACTIVE_PENDING else RadioRegistration.READY }
+        }
+        var measured: RadioTimes? = null
+        assertEquals(CycleResult.OK, restartRadio(recovered) { measured = it })
+        assertEquals(1600L, measured?.online)
+        assertEquals(2200L, recovered.now)
+        assertEquals(listOf(100L), recovered.onTimes)
+        val missing = Port().apply { registrationAt = { RadioRegistration.ACTIVE_PENDING } }
+        assertEquals(CycleResult.LINE_UNCONFIRMED, restartRadio(missing))
+        assertEquals(missing.onTimes.single() + 2000, missing.now)
+    }
+    @Test fun registrationProblemsAreDistinctAndNeverRetryTheReset() {
+        for ((problem, code) in listOf(RadioRegistration.PEER_LOST to CycleResult.PEER_CHANGED,
+            RadioRegistration.PLAN_CHANGED to CycleResult.PLAN_CHANGED,
+            RadioRegistration.DATA_LOST to CycleResult.VERIFY_RADIO,
+            RadioRegistration.BUSY to CycleResult.CALL_CHANGED,
+            RadioRegistration.UNAVAILABLE to CycleResult.LINE_UNCONFIRMED)) {
+            val port = Port().apply {
+                registrationAt = { if (it == onTimes.first()) RadioRegistration.ACTIVE_PENDING else problem }
+            }
+            assertEquals(code, restartRadio(port))
+            assertEquals(1, port.off)
+            assertEquals(port.onTimes.single() + 200, port.now)
+        }
     }
     @Test fun onlyRadioModeStartsWithTheRadio() {
         assertEquals(Step.DATA, ReconnectMode.DATA.first)

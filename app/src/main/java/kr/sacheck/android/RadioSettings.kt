@@ -21,8 +21,8 @@ fun MainActivity.chooseMethod() {
             if (choice == old) return@setSingleChoiceItems
             val description = when (choice) {
                 ReconnectMode.DATA -> "이 SIM의 모바일 데이터만 잠시 껐다 켜요."
-                ReconnectMode.RADIO -> "이 SIM의 무선 전원을 껐다 켜서 망에 다시 등록해요."
-                ReconnectMode.STAGED -> "1단계는 모바일 데이터를 껐다 켜요. 자동 1단계가 끝난 뒤 90초가 지나도 LTE·NSA면 15초 전에 알려요.\n\n2단계는 데이터 SIM의 무선 전원을 껐다 켜서 망에 다시 등록해요. 비행기 모드는 그대로 둬요. 수동으로 시작한 경우에는 2단계도 직접 눌러야 해요."
+                ReconnectMode.RADIO -> "이 SIM의 무선 전원이 꺼진 걸 확인하면 바로 다시 켜서 망에 등록해요. 데이터가 먼저 끊길 수 있어요."
+                ReconnectMode.STAGED -> "1단계는 모바일 데이터를 껐다 켜요. 자동 1단계가 끝난 뒤 90초가 지나도 LTE·NSA면 15초 전에 알려요.\n\n2단계는 데이터 SIM의 무선 전원이 꺼진 걸 확인하면 바로 다시 켜요. 기기가 전원을 끄는 동안 데이터가 먼저 끊길 수 있어요. 비행기 모드는 그대로 둬요. 수동으로 시작한 경우에는 2단계도 직접 눌러야 해요."
                 ReconnectMode.FLIGHT -> "휴대폰 전체의 비행기 모드를 약 3초간 켰다가 꺼요. 이 회선에서만 실행 조건을 판단하지만 모든 SIM의 연결이 끊깁니다."
             }
             val risk = when (choice) {

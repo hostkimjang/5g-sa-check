@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.7.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.7.0)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.7.1 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.7.1)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.7.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.7.1 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.7.0.apk'
+$apk = '.\5G-SA-Check-1.7.1.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -75,6 +75,24 @@ adb -e shell am instrument -w -e previewNsa true -e previewTower true kr.sacheck
 ```
 
 `previewTower`는 감지를 꺼 둔 일회용 에뮬레이터에서만 실행합니다. 공개 자료에 있는 LTE 셀, 미수록 LTE 셀과 5G SA 모의 경로로 바꿔 이전 핀이 사라지는지 확인합니다. 이어서 저장한 결과와 현재 자료로 다시 계산한 결과를 오가고 시험용 관측·신호 행을 삭제합니다. 테스트 앱 캐시의 `tower-nr.png`, `tower-nr-saved.png`, `tower-saved.png`, `tower-options.png` 등으로 화면을 확인할 수 있습니다. 도로 지도는 OpenStreetMap에서 불러옵니다. 통신사에 셀을 조회하거나 API 키를 사용하지 않습니다.
+
+### 무선 재시작 시간 시험
+
+위의 테스트 APK를 설치한 후 감지를 꺼 둔 일회용 Android 16 에뮬레이터에서 실행합니다. `previewRadio`는 모의 통계를 메모리에서 표시하고 앱 캐시에 `radio-timing.png`를 남깁니다. `observeData`는 휴대폰 상태 읽기 권한과 처음에 연결된 모의 모바일 데이터가 필요합니다. 이 옵션이 없으면 데이터 끊김·복구 수신 시험 한 건은 건너뜁니다.
+
+```powershell
+adb -e shell pm grant kr.sacheck.android android.permission.READ_PHONE_STATE
+adb -e shell am instrument -w -e class kr.sacheck.android.RadioTimingDeviceTest -e previewRadio true -e observeData true kr.sacheck.android.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+다른 창에서 같은 테스트 에뮬레이터의 `adb -e shell run-as kr.sacheck.android test -f cache/waiting-for-data-test`가 성공하면 20초 안에 에뮬레이터의 모바일 데이터를 잠깐 껐다 켭니다. 테스트 앱은 안드로이드가 제공하는 데이터 상태만 읽습니다. 모의 데이터 설정 변경은 Shizuku로 무선 전원을 껐다 켜는 시험과 범위가 다릅니다.
+
+## v1.7.1 시험판 확인 범위
+
+- 단위 테스트 132개가 통과했습니다. Android 16(API 36) 단일 SIM 에뮬레이터에서 1080×2520과 1712×2224로 계측 테스트를 각각 39개 통과했습니다. Debug·Local·Release 빌드와 Lint 오류는 없었습니다. 각 빌드에 기존 비공개 API 경고 5건과 전화 기능 필수 선언 경고 1건이 남았습니다.
+- v1.7.0의 `restartRadio`와 이번 구현을 같은 모의 시계로 비교했습니다. 꺼짐까지 9,751~10,250ms를 1ms씩 늘려 총 500쌍을 실행하고, 켜기 요청 후 3,500ms에 데이터가 돌아오도록 했습니다. 켜기 요청은 1,250~1,500ms 빨라졌고 평균 차이는 1,375ms였습니다. 정확히 10초에 꺼진 예에서는 요청부터 데이터 복구 확인까지 14.8초에서 13.5초로 줄었습니다. 이 수치는 기기에서 측정한 연결 공백을 뜻하지 않습니다.
+- 보조 SIM 등록이 한 번이라도 끊기거나 회선이 달라지는 경우, 늦게 꺼지는 경우, 켜기 재시도와 복구 미확인, 활성 데이터 회선 ID만 늦게 돌아오는 경우를 모의 시험했습니다. 계측에서는 AIDL 프록시로 시간 값 전달, 데이터 상태 알림 순서, 새 기록과 기존 기록의 SQLite 조회, [모의 통계 화면](screens/radio-timing.png)을 확인했습니다.
+- 이번 시험에서는 실제 Shizuku 무선 전원 명령을 실행하지 않았습니다. 폴드7·One UI 9와 국내 통신사망에서의 데이터 공백, SA 선택, 보조 SIM 수신, VPN과 개별 앱의 복구 시각은 확인하지 못했습니다.
 
 ## v1.7.0 시험판 확인 범위
 

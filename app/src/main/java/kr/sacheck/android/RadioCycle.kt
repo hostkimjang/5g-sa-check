@@ -110,20 +110,48 @@ interface RadioSwitch {
     fun turnOn()
     fun pause(ms: Long)
     fun elapsed(): Long
+    /** Read-only confirmation after the target is already online. */
+    fun registration(): RadioRegistration
+}
+
+enum class RadioRegistration {
+    READY, ACTIVE_PENDING, PLAN_CHANGED, PEER_LOST, DATA_LOST, BUSY, UNAVAILABLE
 }
 
 // The modem may acknowledge the request before starting a graceful detach. AOSP waits
 // up to ten seconds just for data teardown. Observe actual power and registration too.
 private const val OFF_WAIT = 20_000L
 private const val ON_WAIT = 12_000L
+private const val OFF_POLL = 100L
 
-private inline fun RadioSwitch.waitFor(timeout: Long, condition: () -> Boolean): Boolean {
+private inline fun RadioSwitch.waitFor(timeout: Long, poll: Long = 250, condition: () -> Boolean): Boolean {
     val start = elapsed()
-    do {
+    while (true) {
         if (condition()) return true
-        pause(250)
-    } while (elapsed() - start < timeout)
-    return false
+        val remaining = timeout - (elapsed() - start)
+        if (remaining <= 0) return false
+        pause(minOf(remaining, poll))
+    }
+}
+
+/** The active-data ID may still be invalid just after DATA_CONNECTED. Only that
+ * missing ID gets a short read-only recheck. A different SIM or peer loss is final. */
+private fun RadioSwitch.verifyRegistration(): Int {
+    val start = elapsed()
+    while (true) {
+        when (runCatching { registration() }.getOrDefault(RadioRegistration.UNAVAILABLE)) {
+            RadioRegistration.READY -> return CycleResult.OK
+            RadioRegistration.PLAN_CHANGED -> return CycleResult.PLAN_CHANGED
+            RadioRegistration.PEER_LOST -> return CycleResult.PEER_CHANGED
+            RadioRegistration.DATA_LOST -> return CycleResult.VERIFY_RADIO
+            RadioRegistration.BUSY -> return CycleResult.CALL_CHANGED
+            RadioRegistration.UNAVAILABLE -> return CycleResult.LINE_UNCONFIRMED
+            RadioRegistration.ACTIVE_PENDING -> {
+                if (elapsed() - start >= 2_000L) return CycleResult.LINE_UNCONFIRMED
+                pause(200)
+            }
+        }
+    }
 }
 
 /** An ON-only repair is also usable after an app crash. A failed OFF acknowledgement is
@@ -146,7 +174,7 @@ private fun restoreRadio(port: RadioSwitch, attempts: Int, settle: Boolean, obse
     return false
 }
 
-fun restartRadio(port: RadioSwitch): Int {
+internal fun restartRadio(port: RadioSwitch, timed: (RadioTimes) -> Unit = {}): Int {
     if (!runCatching { port.peersReady() && port.ready() }.getOrDefault(false)) {
         return CycleResult.RADIO_BLOCKED
     }
@@ -158,11 +186,14 @@ fun restartRadio(port: RadioSwitch): Int {
     var detached = false
     var accepted = false
     var earlyRestore = false
+    val requested = port.elapsed()
+    var offAt = 0L
     try {
         accepted = runCatching { port.turnOff() }.getOrDefault(false)
-        port.waitFor(OFF_WAIT) {
+        port.waitFor(OFF_WAIT, OFF_POLL) {
             checkPeers()
             detached = runCatching { port.targetOff() }.getOrDefault(false)
+            if (detached) offAt = port.elapsed()
             if (!peersOk && !detached && !earlyRestore) {
                 // ON can be a no-op while a delayed OFF is still pending. Request
                 // recovery immediately but keep watching for a late detach.
@@ -171,24 +202,22 @@ fun restartRadio(port: RadioSwitch): Int {
             }
             detached
         }
-        if (detached && accepted && peersOk) {
-            repeat(5) {
-                if (peersOk) {
-                    port.pause(260)
-                    checkPeers()
-                }
-            }
-        }
     } catch (_: Exception) {
         detached = false
     } finally {
+        // No dwell, IPC back to the UI or further polling between detachment
+        // and the ON-only restoration path. Its slot/airplane checks still apply.
         restored = restoreRadio(port, if (earlyRestore) 2 else 3, !detached, ::checkPeers)
     }
     if (!restored) return CycleResult.VERIFY_RADIO
+    val onlineAt = port.elapsed()
     checkPeers()
-    return when {
+    val result = when {
         !peersOk -> CycleResult.PEER_CHANGED
         !accepted || !detached -> CycleResult.RADIO_REJECTED
-        else -> CycleResult.OK
+        else -> port.verifyRegistration()
     }
+    // Reporting is best effort. It must never delay a power write or change its result.
+    if (detached) runCatching { timed(RadioTimes(requested, offAt, onlineAt)) }
+    return result
 }

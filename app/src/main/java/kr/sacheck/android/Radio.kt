@@ -90,6 +90,7 @@ fun Context.guard(tm: TelephonyManager, route: Route): Guard {
 class Radio(
     private val ctx: Context,
     private val flightChanged: () -> Unit,
+    private val dataConnection: (Int, Boolean) -> Unit,
     private val changed: () -> Unit
 ) {
     private val prefs = Options(ctx)
@@ -130,7 +131,18 @@ class Radio(
             display = info
             changed()
         }
-        override fun onDataConnectionStateChanged(state: Int, networkType: Int) = changed()
+        override fun onDataConnectionStateChanged(state: Int, networkType: Int) {
+            if (this != listener) return
+            when (state) {
+                TelephonyManager.DATA_DISCONNECTED -> dataConnection(watched, false)
+                TelephonyManager.DATA_CONNECTED -> dataConnection(watched, true)
+                // A handover, suspension or pending connection does not establish an outage.
+                TelephonyManager.DATA_CONNECTING, TelephonyManager.DATA_DISCONNECTING,
+                TelephonyManager.DATA_HANDOVER_IN_PROGRESS, TelephonyManager.DATA_SUSPENDED,
+                TelephonyManager.DATA_UNKNOWN -> Unit
+            }
+            changed()
+        }
         override fun onServiceStateChanged(state: ServiceState) = changed()
         override fun onUserMobileDataStateChanged(enabled: Boolean) = changed()
         override fun onCallStateChanged(state: Int) = changed()
