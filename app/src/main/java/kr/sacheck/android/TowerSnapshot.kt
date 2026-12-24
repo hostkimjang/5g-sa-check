@@ -11,7 +11,7 @@ data class TowerSnapshot internal constructor(
 ) {
     internal val caption get() = when {
         pin == null && ta != null -> "LTE 거리 단서 · TA $ta"
-        pin == null -> "당시 위치 미확인"
+        pin == null -> "기지국 위치 미확인"
         pin.powerOnly -> "세기로 추정 · ${pin.samples}곳"
         pin.source == PinSource.ESTIMATE -> "TA로 추정 · ${pin.samples}곳"
         else -> pin.source.label

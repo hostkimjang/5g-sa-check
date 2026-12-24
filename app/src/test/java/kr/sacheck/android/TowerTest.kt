@@ -52,6 +52,7 @@ class TowerTest {
         val newer = SurveySample(origin, 5_500, -80, 1)
         assertNull(TowerQuery.historical(visit, newer).asRecorded())
         val pending = saved.copy(pin = null, ta = 1, places = 3)
+        assertEquals("기지국 위치 미확인", pending.copy(ta = null).caption)
         val actual = TowerQuery.historical(visit, newer.copy(snapshot = pending)).asRecorded()
         assertTrue(requireNotNull(actual).saved)
         assertNull(actual.pin)
