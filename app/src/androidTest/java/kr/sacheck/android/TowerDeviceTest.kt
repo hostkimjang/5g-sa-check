@@ -107,7 +107,22 @@ class TowerDeviceTest {
                 is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { target(view.getChildAt(it)) }
                 else -> null
             }
-            runner.runOnMainSync { check(target(requireNotNull(active).window.decorView)?.performClick() == true) }
+            runner.runOnMainSync {
+                val label = requireNotNull(target(requireNotNull(active).window.decorView)) { title }
+                val button = if (label.isClickable) label else label.parent as View
+                check(button.performClick()) { title }
+            }
+        }
+        fun closeMap() {
+            runner.runOnMainSync { active?.finish() }
+            runner.waitForIdleSync()
+            active = null
+        }
+        fun showHistory(time: Long, tower: Boolean) {
+            active = runner.startActivitySync(Intent(ctx, MapActivity::class.java)
+                .putExtra("start", time).putExtra("end", time).putExtra("focus", time)
+                .putExtra("tower", tower).putExtra("filter", sim.id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MapActivity
         }
         try {
             prefs.recording = Recording.SURVEY
@@ -123,15 +138,31 @@ class TowerDeviceTest {
             assertTrue(next.none { it.contains("37.56200") || it.contains("4915459") })
             assertTrue(next.any { it.contains("703m") })
             capture("tower-range.png")
-            runner.runOnMainSync { live.set(null, old) }
-            val offline = until("실시간 감지가 꺼졌어요")
-            assertTrue(offline.none { it.contains("703m") || it.contains("268435001") })
-            runner.runOnMainSync { active?.finish() }
-            runner.waitForIdleSync()
+            withNrPath { data, sample ->
+                val report = RadioMeasure(SystemClock.elapsedRealtime(), sample.dbm, null, quality = sample.quality)
+                val bands = BandReading(true, "n78", data.key.cell, data.key.channel, report, data.ref)
+                val state = Live(Reading(sim, Mode.SA, Route.MOBILE, band = bands), running = true,
+                    bandSession = true, locationActive = true, locationReady = true, fix = sample.point, fixAt = report.at)
+                runner.runOnMainSync { live.set(null, state) }
+                val labels = until("신호 세기 기반 추정")
+                assertTrue(labels.any { it.contains("같은 셀 10곳") })
+                assertTrue(labels.any { it.contains("NCI 34359738881") })
+                assertTrue(labels.any { it.contains("RSRQ -11 dB") && it.contains("SINR 14 dB") })
+                assertTrue(labels.none { it.contains("LTE TA") || it.contains("703m") })
+                capture("tower-nr.png")
+                runner.runOnMainSync { live.set(null, old) }
+                val offline = until("실시간 감지가 꺼졌어요")
+                assertTrue(offline.none { it.contains("NCI") || it.contains("268435001") })
+                closeMap()
+                showHistory(sample.wall, true)
+                val oldNr = until("관측 당시 저장")
+                assertTrue(oldNr.any { it.contains("신호 세기 기반 추정") })
+                assertTrue(oldNr.none { it.contains("NCI") || it.contains("직접 조회") })
+                capture("tower-nr-saved.png")
+                closeMap()
+            }
             withHistoricSample { time ->
-                active = runner.startActivitySync(Intent(ctx, MapActivity::class.java)
-                    .putExtra("start", time).putExtra("end", time).putExtra("focus", time)
-                    .putExtra("filter", sim.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MapActivity
+                showHistory(time, false)
                 until("셀별 추정 결과 보기")
                 choose("셀 신호")
                 val sample = until("셀 코드 일치")
@@ -143,6 +174,22 @@ class TowerDeviceTest {
                 capture("tower-history.png")
                 choose("전환 기록")
                 assertTrue(until("셀별 추정 결과 보기").none { it.contains("셀 코드 일치") })
+                closeMap()
+            }
+            withHistoricSample(recorded = true) { time ->
+                showHistory(time, true)
+                val original = until("관측 당시 저장")
+                assertTrue(original.any { it.contains("37.56200, 126.98580") })
+                assertTrue(original.none { it.contains("직접 조회") || it.contains("ECI ") })
+                capture("tower-saved.png")
+                choose("현재 자료로 다시 계산")
+                val results = until("관측 당시 결과 보기")
+                assertTrue(results.any { it.contains("기지국 후보 2곳") })
+                assertTrue(results.none { it.contains("TAC 일치") })
+                capture("tower-options.png")
+                choose("관측 당시 결과 보기")
+                assertTrue(until("관측 당시 저장").any { it.contains("37.56200, 126.98580") })
+                closeMap()
             }
         } finally {
             runner.runOnMainSync { active?.finish(); live.set(null, old) }
@@ -150,12 +197,27 @@ class TowerDeviceTest {
         }
     }
 
-    private fun withHistoricSample(block: (Long) -> Unit) {
+    private fun withNrPath(block: (TrialNrPath, SurveySample) -> Unit) {
+        val db = Journal.get(ctx).writableDatabase
+        val path = TrialNrPath(sim, observer)
+        val start = System.currentTimeMillis() - 140_000
+        val where = "sub=? AND cell=?"
+        val args = arrayOf(sim.id.toString(), path.key.cell)
+        val tables = listOf("survey", "observations")
+        for (table in tables) check(db.rawQuery("SELECT 1 FROM $table WHERE $where", args).use { !it.moveToFirst() })
+        try {
+            block(path, path.record(Journal.get(ctx), db, start))
+        } finally {
+            for (table in tables) db.delete(table, where, args)
+        }
+    }
+
+    private fun withHistoricSample(recorded: Boolean = false, block: (Long) -> Unit) {
         val time = System.currentTimeMillis() - 500
         val settings = ctx.getSharedPreferences("cell_aliases", 0)
         val existing = settings.getString("seed", null)
         val seed = existing?.let { Base64.decode(it, Base64.NO_WRAP) } ?: ByteArray(32) { it.toByte() }
-        val alias = requireNotNull(CellAliases(seed).label(Rat.LTE, "450", "08", 4915456))
+        val alias = requireNotNull(CellAliases(seed).label(Rat.LTE, "450", "08", if (recorded) public.id else 4915456L))
         val signal = Signal(Mode.LTE, "B3", alias, 1550)
         val db = Journal.get(ctx).writableDatabase
         val args = arrayOf(sim.id.toString(), time.toString(), alias)
@@ -166,8 +228,16 @@ class TowerDeviceTest {
         }
         try {
             if (existing == null) settings.edit().putString("seed", Base64.encodeToString(seed, Base64.NO_WRAP)).apply()
-            ObservationStore.insert(db, Observation(sim, time, signal, null, observer))
-            SurveyStore.insert(db, requireNotNull(SurveyKey.from(sim, signal)), SurveySample(observer, time, -79, 9))
+            val visit = Observation(sim, time, signal, null, observer)
+            val sample = requireNotNull(SurveyKey.from(sim, signal)) to SurveySample(observer, time, -79, 9)
+            if (recorded) {
+                val band = BandReading(true, "B3", alias, 1550, RadioMeasure(1000, -79, 9), public)
+                Journal.get(ctx).recordLocations(db, Reading(sim, Mode.LTE, band = band),
+                    Recording.SURVEY, 1000, visit, sample)
+            } else {
+                ObservationStore.insert(db, visit)
+                SurveyStore.insert(db, sample.first, sample.second)
+            }
             block(time)
         } finally {
             for (table in tables) db.delete(table, where, args)

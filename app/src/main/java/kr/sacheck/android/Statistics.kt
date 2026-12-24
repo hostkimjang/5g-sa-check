@@ -193,7 +193,8 @@ fun Event.description(): String = when (type) {
     EventType.BACK -> (if (note == UNASSISTED) "자연 복귀 추정" else "SA 복귀") + " · ${formatDuration(duration)} 소요"
     EventType.AUTO, EventType.MANUAL -> {
         val origin = if (type == EventType.AUTO) "자동" else "수동"
-        val method = Step.entries.firstOrNull { it.name == note }?.label ?: "데이터 재연결"
+        val method = if (note == ReconnectMode.STAGED.name) "1단계 데이터 재연결"
+            else Step.entries.firstOrNull { it.name == note }?.label ?: "데이터 재연결"
         "$origin $method 시도"
     }
     EventType.TOGGLED -> "데이터 다시 켬 · SA 확인 시작"
@@ -216,7 +217,8 @@ fun Event.description(): String = when (type) {
     EventType.RADIO_INTERRUPTED -> "비행기 모드로 무선 재시작 결과 확인 중단"
     EventType.RADIO_RESTORED -> "원래 회선의 무선 전원과 등록 확인"
     EventType.RADIO_PEER_LOSS -> "회선 구성 또는 보조 SIM 등록 변동 · 자동 재연결 중지"
-    EventType.FOLLOW_UP_CANCELLED -> "조건이 바뀌어 2단계 무선 재시작 취소"
+    EventType.FOLLOW_UP_CANCELLED -> if (note.isBlank()) "조건이 바뀌어 2단계 무선 재시작 취소"
+        else "2단계 무선 재시작 취소 · $note"
 }
 
 private fun observationDelay(ms: Long) = if (ms < 1000) "1초 미만" else formatDuration(ms)

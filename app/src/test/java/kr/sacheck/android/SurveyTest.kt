@@ -131,6 +131,10 @@ class SurveyTest {
             val source = center.project()
             assertTrue(hypot(zone.center.offset(source), zone.center.y - source.y) * zone.metresPerWorld <= zone.radius)
         }
+        val intermittent = points.mapIndexed { i, s -> if (i == 2) s.copy(nrIndex = 11) else s }
+        val byStrength = analyzeSurvey(nr, center, intermittent)
+        assertEquals(1, byStrength.withTa)
+        assertTrue(requireNotNull(byStrength.candidate).powerOnly)
         val two = analyzeSurvey(nr, center, points.take(2))
         assertEquals(2, two.withPower)
         assertNull(two.candidate)
@@ -140,6 +144,20 @@ class SurveyTest {
             points.mapIndexed { i, s -> s.copy(dbm = if (i % 2 == 0) -65 else -115) })) {
             assertNull(analyzeSurvey(nr, center, invalid).candidate)
         }
+    }
+
+    @Test fun ssQualityRejectsUnavailableReadingsAndDoesNotLeakIntoLte() {
+        assertNull(NrQuality.from(Int.MAX_VALUE, Int.MAX_VALUE))
+        assertNull(NrQuality.from(-44, -24))
+        assertNull(NrQuality.from(21, 41))
+        assertEquals(NrQuality(-43, 40), NrQuality.from(-43, 40))
+        val quality = NrQuality.from(-11, 17)
+        assertEquals(quality, RadioMeasure.from(Rat.NR, 12, -74, null, quality)?.quality)
+        assertNull(RadioMeasure.from(Rat.LTE, 12, -74, 2, quality)?.quality)
+        val pin = SitePin(Position(37.517411, 127.051004, 0, 0), PinSource.ESTIMATE, 10,
+            radius = 350, powerOnly = true)
+        val saved = TowerSnapshot(pin, -74, null, 112, quality, 11)
+        assertEquals(saved, TowerSnapshot.decode(saved.encode()))
     }
 
     @Test fun staleOrSecondaryReportsNeverSupplyThePrimaryMeasurement() {

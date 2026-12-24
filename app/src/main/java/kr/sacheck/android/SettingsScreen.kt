@@ -162,9 +162,9 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     }
     bands.setting("접속 셀·채널 기록", "주 접속 셀의 코드와 채널 번호를 기록해요. 끄면 위치 기록도 멈춰요.",
         level >= Recording.CELLS) { toggleRecording(Recording.CELLS) }
-    bands.setting("지도용 위치 기록", "첫 관측과 신호 변화 때 휴대폰 위치를 저장해요. 밴드와 셀 기록도 켜져요.",
+    bands.setting("지도용 위치 기록", "첫 관측과 신호 변화 때 휴대폰 위치와 당시 기지국 추정 결과를 저장해요.",
         level >= Recording.PLACES) { toggleRecording(Recording.PLACES) }
-    bands.setting("이동 중 신호 측정", "같은 셀에서 이동한 지점도 기록해요. 지도에서 5G·LTE 신호와 기지국 추정 범위를 볼 수 있어요.",
+    bands.setting("이동 중 신호 측정", "같은 셀에서 이동하면 지점별 신호 세기, 5G 품질과 기지국 추정 결과를 남겨요.",
         level == Recording.SURVEY) { toggleRecording(Recording.SURVEY) }
     if (level >= Recording.PLACES && live.bandSession) {
         bands.label(locationStatus(live), 13, accent, 600, 5)

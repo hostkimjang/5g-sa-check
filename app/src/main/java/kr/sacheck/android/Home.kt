@@ -114,7 +114,7 @@ fun MainActivity.home(left: LinearLayout, right: LinearLayout) {
                 if (prefs.recording == Recording.SURVEY) {
                     val measure = r.band.measure
                     val summary = listOfNotNull(measure?.dbm?.let { "RSRP $it dBm" }, measure?.ta?.let { "LTE TA $it" },
-                        measure?.nrIndex?.let { "5G TA $it" })
+                        measure?.nrIndex?.let { "5G TA $it" }, measure?.quality?.text)
                     detail.label(if (summary.isEmpty()) "현재 셀의 신호 측정값을 기다려요."
                         else summary.joinToString("  ·  "), 13, accent, 600, 7)
                 }

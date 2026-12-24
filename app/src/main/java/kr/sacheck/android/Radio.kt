@@ -206,13 +206,16 @@ class Radio(
             Mode.UNKNOWN -> "데이터 망과 통신사 표시를 확인하고 있어요."
             else -> mode.label
         }
-        val guard = if (mode.fallback) runCatching { ctx.guard(phone, route) }.getOrNull() else null
+        val guard = if (mode.fallback || mode == Mode.UNKNOWN)
+            runCatching { ctx.guard(phone, route) }.getOrNull() else null
         fun block(automatic: Boolean): String? = when {
-            !mode.fallback -> "NSA 또는 LTE일 때 사용할 수 있어요."
+            !mode.fallback && mode != Mode.UNKNOWN -> "NSA 또는 LTE일 때 사용할 수 있어요."
             guard == null -> "통화 또는 회선 상태를 확인할 수 없어요."
-            else -> guard.blocked(id, prefs.allowVpn, automatic)
+            else -> guard.blocked(id, prefs.allowVpn, automatic) ?: mode.label.takeIf { mode == Mode.UNKNOWN }
         }
-        return Reading(line, mode, route, reason, block(true), block(false), bandMonitor.read(mode))
+        return Reading(line, mode, route, reason, block(true), block(false), bandMonitor.read(mode),
+            awaitingData = guard != null && (guard.awaitingData(id, prefs.allowVpn) ||
+                mode == Mode.UNKNOWN && guard.blocked(id, prefs.allowVpn) == null))
     }
 
     fun close() {

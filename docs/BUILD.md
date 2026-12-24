@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.6.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.6.0)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.7.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.7.0)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.6.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.7.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.6.0.apk'
+$apk = '.\5G-SA-Check-1.7.0.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -74,7 +74,15 @@ adb -e shell cmd location set-location-enabled true
 adb -e shell am instrument -w -e previewNsa true -e previewTower true kr.sacheck.android.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-`previewTower`는 에뮬레이터에서만 모의 주 셀과 휴대폰 위치를 사용합니다. 내장 정보와 일치하는 셀에서 미수록 셀로 바꿔 이전 좌표가 사라지는지 확인하고, 감지 중지를 거쳐 과거 기록의 지도 탭도 확인합니다. 시험용 관측·신호 행은 종료 시 삭제합니다. 지도 화면 예시는 테스트 앱 캐시의 `tower-live.png`, `tower-range.png`, `tower-signal.png`, `tower-history.png`로 남습니다. 실제 통신사에 셀을 조회하거나 API 키를 사용하지 않습니다.
+`previewTower`는 감지를 꺼 둔 일회용 에뮬레이터에서만 실행합니다. 공개 자료에 있는 LTE 셀, 미수록 LTE 셀과 5G SA 모의 경로로 바꿔 이전 핀이 사라지는지 확인합니다. 이어서 저장한 결과와 현재 자료로 다시 계산한 결과를 오가고 시험용 관측·신호 행을 삭제합니다. 테스트 앱 캐시의 `tower-nr.png`, `tower-nr-saved.png`, `tower-saved.png`, `tower-options.png` 등으로 화면을 확인할 수 있습니다. 도로 지도는 OpenStreetMap에서 불러옵니다. 통신사에 셀을 조회하거나 API 키를 사용하지 않습니다.
+
+## v1.7.0 시험판 확인 범위
+
+- 단위 테스트 124개가 통과했습니다. Android 16(API 36) 에뮬레이터에서 접은 화면과 펼친 화면 크기로 계측 테스트를 실행해 각각 35개가 통과했습니다. Debug·Local·Release 빌드와 Lint 오류는 없었습니다. 각 빌드에 남은 기존 경고는 비공개 API 접근 5건과 전화 기능 필수 선언 1건입니다.
+- 단계별 재연결의 모의 회선 시험에서 데이터가 다시 켜진 뒤 VPN 경로가 미확인, 일반 모바일, 원래 모바일 VPN 순으로 바뀌었습니다. 90초 관측에서 원래 경로가 마지막 15초간 유지될 때만 2단계를 예고했습니다. 예고 중 통화, 경로 변경, 자동 사용 허용 해제, 다른 SIM, 하루 한도 소진과 늦은 결과를 각각 확인했습니다. 두 단계의 설정 기록에서 자동 사용 2회, 데이터 SIM 슬롯 지정, 비행기 모드 미지정을 확인했습니다.
+- DB 버전 2~5에서 6으로 올리는 시험을 했습니다. 기존 관측과 이동 측정값을 유지하고 `observations.tower`, `survey.tower`는 구버전 행에서 비워 둡니다. v1.6.0 서명판에서 v1.7.0으로 덮어 설치한 뒤 모의 SA n41과 LTE B42, 위치가 있는 두 기록을 열었습니다.
+- 모의 셀과 휴대폰 위치로 [접은 화면](screens/tower-saved.png) 1080×2520과 [펼친 화면](screens/tower-nr-wide.png) 1712×2224를 확인했습니다. 같은 LTE 셀 ID의 다른 TAC를 구별하고 과거 결과와 후보 두 곳을 번갈아 표시했습니다. TA 없는 SA 경로 10곳에서 세기 추정 원을 확인했고, 초기에 저장한 결과는 그대로 남았습니다. 가져온 좌표 일괄 삭제 시 휴대폰의 측정값은 유지됐습니다.
+- 재연결 판정 시험에는 실제 VPN이나 Shizuku의 무선 전원 명령을 사용하지 않았습니다. 갤럭시 Z 폴드7과 국내망에서의 SA 복귀, 듀얼 SIM 수신 유지, 실제 안테나와의 거리는 별도 실기기 검증이 필요합니다. 이전 버전의 에뮬레이터 결과는 아래에 구분해 두었습니다.
 
 ## v1.6.0 시험판 확인 범위
 

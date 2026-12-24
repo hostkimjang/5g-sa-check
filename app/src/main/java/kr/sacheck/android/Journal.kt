@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /** All writes, live interval accounting and queries share one ordered background queue. */
-class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 5) {
+class Journal private constructor(context: Context) : SQLiteOpenHelper(context, "radio.db", null, 6) {
     private val cacheFolder = MapTiles.directory(context)
     private val towers = TowerDirectory(context.applicationContext)
     private val towerWorker = Executors.newSingleThreadExecutor()
@@ -45,6 +45,12 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         if (oldVersion < 3) ObservationStore.create(db)
         if (oldVersion < 4 && newVersion >= 4) SurveyStore.create(db)
         if (oldVersion < 5 && newVersion >= 5) StationStore.create(db)
+        if (newVersion >= 6 && oldVersion < 6) {
+            // New tables created above already have this column. Null means no contemporaneous result.
+            if (oldVersion >= 3) db.execSQL("ALTER TABLE observations ADD COLUMN tower TEXT")
+            if (oldVersion >= 4) db.execSQL("ALTER TABLE survey ADD COLUMN tower TEXT")
+            if (oldVersion >= 5) StationStore.indexCells(db)
+        }
     }
 
     private fun segment(wall: Long, mono: Long): Segment? {
@@ -92,8 +98,9 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                     }
                     if (eventLine != null) events.forEach { insert(eventLine, it) }
                     if (r != null && bandEvent != null) insert(r.line, bandEvent)
-                    if (visit != null) ObservationStore.insert(db, visit)
-                    if (sample != null) SurveyStore.insert(db, sample.first, sample.second)
+                    if (visit != null || sample != null) {
+                        recordLocations(db, requireNotNull(r), requireNotNull(recording), mono, visit, sample, survey.started)
+                    }
                     if (wall - lastPurge >= 6 * 60 * MINUTE) {
                         val cutoff = arrayOf(dayStart(wall, 30).toString())
                         db.delete("spans", "end <= ?", cutoff)
@@ -108,6 +115,43 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
                 unavailable = false
             } catch (_: android.database.SQLException) { unavailable = true }
         }
+    }
+
+    /** Capture evidence without opening the map or sending a lookup. The current sample
+     * participates in its own fit. The ordered queue cannot see later observations. */
+    internal fun recordLocations(db: SQLiteDatabase, reading: Reading, level: Recording, mono: Long,
+                                 visit: Observation?, sample: Pair<SurveyKey, SurveySample>?, started: Long = 0) {
+        val b = reading.band
+        val signal = Signal(reading.mode, b.key, b.alias, b.channel)
+        val key = SurveyKey.from(reading.line, signal)
+        val point = sample?.takeIf { it.first == key && level == Recording.SURVEY }?.second
+        fun capture(event: Observation, measurement: SurveySample? = null): TowerSnapshot? {
+            val q = snapshotQuery(event, reading, level, mono, measurement, started) ?: return null
+            val phone = q.phone ?: return null
+            val since = dayStart(event.at, 30)
+            val custom = StationStore.forCell(db, event, since, event.at)?.let {
+                checkedPin(it, phone, q.distance).pin
+            }
+            val match = runCatching { towers.find(q) }.getOrDefault(Lookup())
+            val needFit = custom == null && match.pin?.let { it.source == PinSource.DATABASE && it.areaMatched } != true
+            val evidence = if (level == Recording.SURVEY && needFit && key != null) {
+                val past = SurveyStore.read(db, key, since, event.at, snapshots = false)
+                val all = if (point != null && point.wall <= event.at) listOf(point) + past else past
+                analyzeSurvey(key, phone, all)
+            } else null
+            val result = resolveTower(q, match, custom, evidence?.candidate)
+            return TowerSnapshot(result.pin, q.dbm, q.distance?.ta, q.nrIndex, q.quality, evidence?.samples?.size ?: 0)
+        }
+        val movement = if (point == null) null else {
+            val anchor = Observation(reading.line, point.wall, signal, null, point.point)
+            point.copy(snapshot = capture(anchor, point))
+        }
+        if (visit != null) {
+            val saved = if (movement != null && movement.wall == visit.at && movement.point == visit.point &&
+                visit.signal == signal) movement.snapshot else capture(visit)
+            ObservationStore.insert(db, visit.copy(snapshot = saved))
+        }
+        if (movement != null && key != null) SurveyStore.insert(db, key, movement)
     }
 
     fun query(days: Int, filter: Int?, details: Boolean = false, day: Long? = null, done: (Stats?) -> Unit) {
@@ -167,12 +211,24 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
         io.execute {
             val since = dayStart(System.currentTimeMillis(), 30)
             val custom = runCatching { StationStore.forCell(readableDatabase, query.visit, since) }.getOrNull()
+            // The signal tab aggregates to the end of a day. A historical tower comparison
+            // may only use data measured on or before the selected instant.
+            val history = if (query.current) null else runCatching {
+                SurveyKey.from(query.line, query.signal)?.let {
+                    SurveyStore.read(readableDatabase, it, since, query.visit.at, snapshots = false)
+                }
+            }.getOrNull()
             // Historical comparisons can cost more than live ID lookups. Don't stall telephony writes.
             towerWorker.execute {
                 val match = runCatching { towers.find(query) }.getOrElse {
                     Lookup(reason = "내장 셀 자료를 읽을 수 없어요.")
                 }
-                val result = resolveTower(query, match, custom, area)
+                val candidate = if (query.current) area else {
+                    val key = SurveyKey.from(query.line, query.signal)
+                    val phone = query.phone
+                    if (history != null && key != null && phone != null) analyzeSurvey(key, phone, history).candidate else null
+                }
+                val result = resolveTower(query, match, custom, candidate)
                 main.post { done(result) }
             }
         }
@@ -196,7 +252,7 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
 
     internal fun deleteStations(done: (Boolean) -> Unit) {
         io.execute {
-            val ok = runCatching { writableDatabase.delete("stations", null, null) }.isSuccess
+            val ok = runCatching { deleteImportedSites(writableDatabase) }.isSuccess
             main.post { done(ok) }
         }
     }
@@ -234,6 +290,33 @@ class Journal private constructor(context: Context) : SQLiteOpenHelper(context, 
     }
 
     companion object {
+        internal fun deleteImportedSites(db: SQLiteDatabase) {
+            db.beginTransaction()
+            try {
+                db.delete("stations", null, null)
+                // Erase the imported coordinates, retaining the phone's own timing and signal.
+                for (table in listOf("observations", "survey")) {
+                    db.compileStatement("UPDATE $table SET tower=? WHERE rowid=?").use { update ->
+                        var last = 0L
+                        do {
+                            val rows = db.rawQuery("SELECT rowid,tower FROM $table WHERE rowid>? AND " +
+                                "tower LIKE 'UPLOAD|%' ORDER BY rowid LIMIT 256", arrayOf(last.toString())).use { c ->
+                                buildList { while (c.moveToNext()) add(c.getLong(0) to c.getString(1)) }
+                            }
+                            for ((id, value) in rows) {
+                                val clean = TowerSnapshot.decode(value)?.copy(pin = null)?.encode()
+                                if (clean == null) update.bindNull(1) else update.bindString(1, clean)
+                                update.bindLong(2, id)
+                                update.executeUpdateDelete()
+                                last = id
+                            }
+                        } while (rows.size == 256)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+
         // Pre-fix result rows did not include a manual/automatic marker in note. Correct only
         // when this SIM has a recorded airplane event inside that exact observation interval.
         // Read across midnight without rewriting the old history or inventing an exit time.

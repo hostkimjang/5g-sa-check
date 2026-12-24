@@ -104,6 +104,12 @@ class BandMap(context: Context) : View(context) {
         layoutTiles()
     }
 
+    internal fun centerAlternative(i: Int) {
+        val point = tower?.alternatives?.getOrNull(i)?.point ?: return
+        frame = MapFrame(point.project(), 17)
+        layoutTiles()
+    }
+
     fun focusSite(i: Int, zoom: Boolean) {
         val p = sitePoints?.getOrNull(i) ?: return
         selectedSite = i
@@ -391,9 +397,31 @@ class BandMap(context: Context) : View(context) {
         val mast = pin?.point?.project()
         val purple = Color.rgb(94, 68, 182)
         val teal = Color.rgb(0, 117, 106)
-        val indigo = if (pin?.source == PinSource.RELATED) Color.rgb(164, 91, 12) else purple
+        val indigo = if (pin?.source == PinSource.RELATED || pin?.powerOnly == true) Color.rgb(164, 91, 12) else purple
         val ring = result.ring
         pen.style = Paint.Style.FILL
+        if (standalone && mast != null && pin.radius != null) {
+            val radius = pin.point.copy(accuracy = pin.radius).accuracyPixels(scale)
+            pen.color = indigo
+            pen.alpha = 35
+            canvas.drawCircle(px(mast), py(mast), radius, pen)
+            pen.style = Paint.Style.STROKE
+            pen.strokeWidth = 2*d
+            pen.alpha = 230
+            pen.pathEffect = dash
+            canvas.drawCircle(px(mast), py(mast), radius, pen)
+            pen.pathEffect = null
+            pen.style = Paint.Style.FILL
+        }
+        if (standalone) for (observation in result.observations.asReversed()) {
+            val at = observation.point.project()
+            val x = px(at)
+            val y = py(at)
+            pen.color = Color.WHITE
+            canvas.drawCircle(x, y, 7*d, pen)
+            pen.color = signalColor(observation.dbm)
+            canvas.drawCircle(x, y, 5*d, pen)
+        }
         if (ring != null && phone != null) {
             val x = px(phone)
             val y = py(phone)
@@ -413,6 +441,21 @@ class BandMap(context: Context) : View(context) {
             if (standalone && pin == null && outer > 65*d && y-outer > 20*d)
                 badge(canvas, x, y-outer, ring.label, purple)
         }
+        if (standalone) result.alternatives.forEachIndexed { i, option ->
+            val center = option.point.project()
+            val x = px(center)
+            val y = py(center)
+            pen.color = Color.WHITE
+            canvas.drawCircle(x, y, 13*d, pen)
+            pen.color = Color.rgb(48, 80, 147)
+            canvas.drawCircle(x, y, 11*d, pen)
+            pen.color = Color.WHITE
+            pen.textAlign = Paint.Align.CENTER
+            pen.textSize = 13*d
+            pen.isFakeBoldText = true
+            canvas.drawText((i+1).toString(), x, y - (pen.ascent()+pen.descent()) / 2, pen)
+            pen.isFakeBoldText = false
+        }
         if (mast != null && (standalone || pin.source != PinSource.ESTIMATE)) {
             val x = px(mast)
             val y = py(mast)
@@ -425,11 +468,6 @@ class BandMap(context: Context) : View(context) {
                 pen.pathEffect = dash
                 canvas.drawLine(px(phone), py(phone), x, y, pen)
                 pen.pathEffect = null
-            }
-            if (standalone && pin.radius != null) {
-                pen.color = indigo
-                pen.alpha = 38
-                canvas.drawCircle(x, y, pin.point.copy(accuracy = pin.radius).accuracyPixels(scale), pen)
             }
             // Put the two labels on opposite sides of the actual coordinates, clear of the line.
             val side = markerSide(phone, y)
@@ -451,7 +489,12 @@ class BandMap(context: Context) : View(context) {
             for (a in listOf(143f, -37f))
                 canvas.drawArc(x-7*d, cy-12*d, x+7*d, cy+2*d, a, 74f, false, pen)
             pen.style = Paint.Style.FILL
-            val name = if (pin.source == PinSource.RELATED) "같은 eNB 후보" else "기지국 추정"
+            val name = when {
+                pin.source == PinSource.RELATED -> "같은 eNB 후보"
+                pin.powerOnly -> if (result.saved) "당시 신호 추정" else "신호 추정"
+                result.saved -> "당시 기지국 추정"
+                else -> "기지국 추정"
+            }
             badge(canvas, x, y + side * 54*d, name, indigo)
         }
         if (phone != null && standalone) {
@@ -480,6 +523,14 @@ class BandMap(context: Context) : View(context) {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (frame == null) return false
             if (tracking) {
+                tower?.alternatives?.takeIf { it.isNotEmpty() }?.let { options ->
+                    fun distance(i: Int): Float {
+                        val p = options[i].point.project()
+                        return hypot(px(p) - e.x, py(p) - e.y)
+                    }
+                    val nearest = options.indices.minBy(::distance)
+                    if (distance(nearest) <= 24*d) centerAlternative(nearest)
+                }
                 val site = tower?.pin?.point?.project()
                 if (site != null) {
                     val side = markerSide(tower?.query?.phone?.project(), py(site))

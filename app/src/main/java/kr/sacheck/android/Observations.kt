@@ -42,7 +42,8 @@ data class Signal(val mode: Mode, val band: String?, val cell: String?, val chan
 }
 
 data class Observation(
-    val line: Line, val at: Long, val signal: Signal, val before: Signal?, val point: Position?
+    val line: Line, val at: Long, val signal: Signal, val before: Signal?, val point: Position?,
+    val snapshot: TowerSnapshot? = null
 ) {
     val cellChanged get() = changed(before?.cell, signal.cell)
     val bandChanged get() = changed(before?.band, signal.band)

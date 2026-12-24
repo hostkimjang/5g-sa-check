@@ -51,7 +51,7 @@ internal class StationActions(private val screen: MapActivity, private val refre
             "기본 자료 출처 보기" to ::sources
         )
         if (custom > 0) actions.add("추가 자료 ${custom}건 전체 삭제" to {
-            ask("추가한 무선국을 삭제할까요?", "직접 표시한 좌표와 CSV·전파누리 조회로 추가한 자료를 지워요. 기본 공원 자료와 측정 기록은 유지해요.", "삭제") {
+            ask("추가한 무선국을 삭제할까요?", "직접 표시한 좌표, CSV·전파누리 자료와 그 파일에서 가져온 과거 기지국 추정을 지워요. 기본 공원 자료와 휴대폰 측정 지점은 유지해요.", "삭제") {
                 journal.deleteStations { ok ->
                     if (!ended) {
                         if (ok) refresh() else note("추가 자료를 삭제하지 못했어요.")

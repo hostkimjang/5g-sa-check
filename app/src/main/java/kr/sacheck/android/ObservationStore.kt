@@ -13,7 +13,7 @@ object ObservationStore {
             sub INTEGER NOT NULL, label TEXT NOT NULL, at INTEGER NOT NULL,
             mode TEXT NOT NULL, band TEXT, cell TEXT, channel INTEGER,
             oldmode TEXT, oldband TEXT, oldcell TEXT, oldchannel INTEGER,
-            lat REAL, lon REAL, accuracy INTEGER, age INTEGER)""")
+            lat REAL, lon REAL, accuracy INTEGER, age INTEGER, tower TEXT)""")
         db.execSQL("CREATE INDEX observation_time ON observations(at)")
     }
 
@@ -21,9 +21,10 @@ object ObservationStore {
         val now = visit.signal
         val old = visit.before
         val p = visit.point?.takeIf { it.valid }
-        db.execSQL("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
+        db.execSQL("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
             visit.line.id, visit.line.label, visit.at, now.mode.name, now.band, now.cell, now.channel,
-            old?.mode?.name, old?.band, old?.cell, old?.channel, p?.lat, p?.lon, p?.accuracy, p?.age
+            old?.mode?.name, old?.band, old?.cell, old?.channel, p?.lat, p?.lon, p?.accuracy, p?.age,
+            visit.snapshot?.takeIf { p != null && now.cell != null }?.encode()
         ))
     }
 
@@ -61,7 +62,7 @@ object ObservationStore {
                 val pos = if (c.isNull(11)) null else Position(c.getDouble(11), c.getDouble(12),
                     c.getInt(13), c.getInt(14)).takeIf { it.valid }
                 accept(Observation(Line(c.getInt(0), c.getString(1)), c.getLong(2), c.signal(3),
-                    if (c.isNull(7)) null else c.signal(7), pos))
+                    if (c.isNull(7)) null else c.signal(7), pos, TowerSnapshot.decode(c.getString(15))))
             }
         }
     }

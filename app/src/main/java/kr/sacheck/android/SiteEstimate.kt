@@ -113,7 +113,16 @@ private fun estimateNr(origin: Position, points: List<SurveySample>): SurveyResu
         Range(p.point.eastFrom(origin), p.point.northFrom(origin), value.toDouble(), p.point.accuracy)
     }
     if (index.isEmpty()) return estimateFromPower(origin, points, nr = true)
-    if (index.size < MIN_NR_RANGES) return pending("같은 5G 셀에서 TA가 있는 지점 ${MIN_NR_RANGES - index.size}곳이 더 필요해요. 다른 방향으로 이동해 보세요.")
+    if (index.size < MIN_NR_RANGES) {
+        // Some modems supply an occasional TA among many RSRP readings. That should
+        // not disable the independent, conservative signal-only fit for this cell.
+        if (points.count { it.dbm != null } >= MIN_POWER_POINTS) {
+            val power = estimateFromPower(origin, points, nr = true)
+            if (power.candidate != null) return power.copy(reason =
+                "5G TA가 충분하지 않아 여러 방향에서 측정한 신호 세기만 사용했어요. 실제 위치가 원 밖에 있을 수 있어요.")
+        }
+        return pending("같은 5G 셀에서 TA가 있는 지점 ${MIN_NR_RANGES - index.size}곳이 더 필요해요. 다른 방향으로 이동해 보세요.")
+    }
     if (!index.spread()) return pending("지점이 가깝거나 한 줄에 몰렸어요. 다른 방향에서 측정해 보세요.")
     if (index.map { it.metres }.distinct().size < 3) return pending("5G TA의 변화가 작아요. 거리가 다른 곳에서 측정해 보세요.")
     val fits = (0..3).mapNotNull { mu ->

@@ -10,6 +10,13 @@ data class CellReference private constructor(
     val enb get() = if (rat == Rat.LTE) id shr 8 else null
     val sector get() = if (rat == Rat.LTE) id and 255 else null
 
+    // TS 38.413 §9.3.1.6. The public Android NCI does not give the gNB prefix length.
+    fun gnb(bits: Int): Pair<Long, Long>? {
+        if (rat != Rat.NR || bits !in 22..32) return null
+        val shift = 36 - bits
+        return (id ushr shift) to (id and ((1L shl shift) - 1))
+    }
+
     // Domestic assets contain only two-digit MNCs. Never collapse a different PLMN into one.
     internal val domesticKey: Long? get() = if (mcc == "450" && mnc.length == 2)
         ((mnc.toLong() + if (rat == Rat.NR) 1000 else 0) shl 36) or id else null

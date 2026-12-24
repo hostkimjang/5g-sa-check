@@ -263,6 +263,17 @@ private fun MainActivity.showObservations(trace: Timeline) {
             info.label(visit.channelPath, 13, muted, top = 3)
             val status = visit.point?.let { "지도 · ±${it.accuracy}m" } ?: "위치 없음"
             info.label("${visit.line.label}  ·  $status", 12, muted, top = 3)
+            if (visit.point != null && visit.signal.cell != null) {
+                val saved = visit.snapshot
+                val direction = saved?.pin?.let { directionTo(visit.point, it.point) }
+                val context = if (saved == null) "기지국 다시 계산" else
+                    listOfNotNull("당시", saved.caption, direction).joinToString(" · ")
+                info.put(text(getString(R.string.tower_link, context), 13, accent, 620).apply {
+                    pad(10, 10)
+                    minimumHeight = 42.dp
+                    tap(soft, 12) { openRecordedTower(trace, visit) }
+                }, top = 6)
+            }
             if (visit.point != null) {
                 r.icon(Glyph.PIN, accent, 19, 7)
                 r.tap { openMap(trace, visit.at) }

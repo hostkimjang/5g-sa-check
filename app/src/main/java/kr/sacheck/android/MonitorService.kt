@@ -29,7 +29,8 @@ data class Live(
     val locationReady: Boolean = false,
     val safeSince: Long? = null,
     val fix: Position? = null,
-    val fixAt: Long? = null
+    val fixAt: Long? = null,
+    val restoringRoute: Boolean = false
 ) {
     val observing get() = observationEnd != null
     override fun toString() = "Live(running=$running, mode=${reading.mode}, locationReady=$locationReady)"
@@ -130,7 +131,7 @@ class MonitorService : Service() {
             }
             REFRESH -> {
                 configRevision++
-                cancelFollowUp()
+                cancelFollowUp("설정을 변경했어요.")
                 cancelCountdown()
             }
         }
@@ -176,27 +177,28 @@ class MonitorService : Service() {
             if (prefs.notices) notifyOnce(feedback)
         }
         val next = afterData ?: return
-        if (fresh.mode == Mode.SA || fresh.line.id != next.plan.target.id) {
+        if (fresh.line.id != next.plan.target.id) {
+            cancelFollowUp("데이터 회선이 바뀌었어요.")
+            return
+        }
+        if (fresh.mode == Mode.SA) {
             afterData = null
             cancelCountdown()
             return
         }
-        // The data switch can recover before Android publishes an Internet route. Only
-        // tolerate that initial gap. Never continue to a radio reset on an uncertain result.
-        val left = tracker.remainingObservation(now)
-        val settling = left != null && left > OBSERVE_AFTER - 8000 &&
-            fresh.mode != Mode.AIRPLANE && (fresh.mode.fallback || fresh.mode == Mode.UNKNOWN) &&
-            (fresh.route == next.route || fresh.route == Route.NONE)
-        val miss = events.any { it.type == EventType.STILL_LOW }
-        if (!settling && (!canFollowUp(fresh, next) ||
-                (left == null && !miss && countingStep != Step.SECOND))) {
-            cancelFollowUp()
-        } else if (miss) {
-            if (tracker.remainingSafeWait(now, COUNTDOWN)?.let { it <= 0 } == true) {
+        // On a cellular VPN the modem can be back on LTE before Android restores the
+        // underlying transport. Wait passively, without authorizing a switch on that path.
+        val action = tracker.reviewSecond(now, events, countingStep == Step.SECOND) {
+            followUpBlock(fresh, next, observing = it)
+        }
+        when (action) {
+            is SecondStep.Cancel -> cancelFollowUp(action.reason)
+            SecondStep.Warn -> {
                 schedule(Step.SECOND, now)
                 offerFlightSettings = false
                 offerRadio = false
-            } else cancelFollowUp()
+            }
+            SecondStep.Wait -> Unit
         }
     }
 
@@ -218,12 +220,13 @@ class MonitorService : Service() {
             // sounds when the cancellation prompt will replace a fallback notice shortly.
             val autoSoon = canSchedule(current.line.id, now + 5000) &&
                 canAttempt(current, true, method.first) == null
-            val canAuto = if (second) afterData?.let { canFollowUp(current, it) } == true
+            val secondBlock = if (second) afterData?.let { followUpBlock(current, it) } else null
+            val canAuto = if (second) afterData != null && secondBlock == null
                 else autoSoon && canSchedule(current.line.id, now)
             val target = countingFor
             when {
                 target != null && (!canAuto || target.id != current.line.id) -> {
-                    if (second) cancelFollowUp() else cancelCountdown()
+                    if (second) cancelFollowUp(secondBlock ?: "데이터 회선이 바뀌었어요.") else cancelCountdown()
                 }
                 target != null && now >= deadline - COUNTDOWN + 1500 && !alerts.warningPresent() -> skip()
                 target != null && now > deadline + 5000 -> skip()
@@ -237,6 +240,9 @@ class MonitorService : Service() {
             }
         }
         if (notice.isNotEmpty() && (now >= noticeUntil || !alerts.canWarn())) clearNotice()
+        val restoring = afterData?.let {
+            countingFor == null && (current.block != null || current.route != it.route)
+        } == true
         val status = when {
             cycling -> "${activeStep?.label} 중"
             prefs.flightPending -> "비행기 모드 해제·모든 SIM 수신 확인 필요"
@@ -244,7 +250,8 @@ class MonitorService : Service() {
             prefs.pendingRestore >= 0 -> "데이터 설정을 확인하세요"
             countingFor != null -> "${countingStep?.label} 예정 · 눌러서 취소"
             notice.isNotEmpty() -> notice
-            afterData != null -> "SA 확인 중 · LTE·NSA 유지 시 무선 재시작 예고"
+            restoring -> "1단계 완료 · 원래 모바일 경로 복구 대기"
+            afterData != null -> "1단계 완료 · SA 확인 후 필요하면 무선 재시작 예고"
             current.mode.fallback && tracker.notified && !tracker.dismissed -> "실시간 감지 중 · SA 복귀 대기"
             else -> "실시간 감지 중"
         }
@@ -272,12 +279,14 @@ class MonitorService : Service() {
             tracker.dismissed, countingFor?.let { deadline }, cycling, feedback, true,
             radio?.bandsEnabled == true, showFlight, activeStep ?: countingStep ?: observingStep,
             tracker.remainingObservation(now)?.plus(now), afterData != null, offerRadio && !repeating,
-            locations.active, fix != null, tracker.safeSince, fix, if (fix != null) locations.measuredAt else null)
+            locations.active, fix != null, tracker.safeSince, fix, if (fix != null) locations.measuredAt else null,
+            restoringRoute = restoring)
         var next = if (countingFor != null) 1000L else 30_000L
         fun due(ms: Long?) { if (ms != null && ms > 0) next = minOf(next, ms) }
         due(tracker.lowSince?.let { it + wait - now })
         due(tracker.remainingSafeWait(now, wait))
         due(tracker.remainingObservation(now))
+        if (restoring) due(2_000)
         if (!cycling && current.mode.fallback && prefs.autoId == current.line.id &&
             prefs.holdReason(current.line.id).permits(tracker.dismissed, prefs.repeatEnabled(current.line.id))) {
             due(prefs.limit().remaining(System.currentTimeMillis(), true))
@@ -300,11 +309,14 @@ class MonitorService : Service() {
         alertOnce = true
     }
 
-    private fun canFollowUp(r: Reading, next: FollowUp): Boolean {
+    private fun followUpBlock(r: Reading, next: FollowUp, observing: Boolean = false): String? {
+        if (exiting || !prefs.monitoring) return "실시간 감지가 중지됐어요."
+        if (prefs.pendingRestore >= 0) return "이전 재연결의 복구 확인이 필요해요."
+        if (!alerts.canWarn()) return "재연결 예고 알림을 표시할 수 없어요."
+        if (shizukuState() != LinkState.READY) return "Shizuku 연결이나 권한을 확인하세요."
         val plan = simPlan(r.line.id)
-        return !exiting && prefs.monitoring && prefs.pendingRestore < 0 && alerts.canWarn() &&
-            shizukuState() == LinkState.READY && next.permitted(r, plan,
-                prefs.method(r.line.id), prefs.autoId, prefs.radioAllowed(plan), prefs.limit())
+        return next.blocked(r, plan, prefs.method(r.line.id), prefs.autoId, prefs.radioAllowed(plan),
+            prefs.limit(), observing)
     }
 
     private fun canAttempt(r: Reading, automatic: Boolean, step: Step): String? {
@@ -314,8 +326,10 @@ class MonitorService : Service() {
         if (automatic && (prefs.autoId != r.line.id || !alerts.canWarn())) return "자동 재연결 설정을 확인하세요."
         if (prefs.pendingRestore >= 0) return "이전 시도 후 데이터 설정을 확인하세요."
         if (shizukuState() != LinkState.READY) return "Shizuku 연결과 권한을 확인하세요."
-        if (step == Step.SECOND) return if (automatic && afterData?.let { canFollowUp(r, it) } == true)
-            null else "2단계 조건이 바뀌어 중단했어요."
+        if (step == Step.SECOND) {
+            val next = afterData?.takeIf { automatic } ?: return "1단계 완료 기록을 확인할 수 없어요."
+            return followUpBlock(r, next)
+        }
         val method = prefs.method(r.line.id)
         if (step == Step.FLIGHT && method != ReconnectMode.FLIGHT) return "비행기 모드 선택을 확인하세요."
         if (automatic && method.first != step) return "재연결 방식이 변경됐어요."
@@ -334,12 +348,12 @@ class MonitorService : Service() {
         val next = if (step == Step.SECOND) afterData else null
         cancelCountdown()
         canAttempt(attempt, automatic, step)?.let {
-            cancelFollowUp()
+            cancelFollowUp(it)
             feedback = it
             return
         }
         if ((step.needsPlan || twoSteps) && plan == null) {
-            cancelFollowUp()
+            cancelFollowUp("SIM 구성을 확인할 수 없어요.")
             feedback = "SIM 구성을 확인할 수 없어 취소했어요."
             return
         }
@@ -374,7 +388,7 @@ class MonitorService : Service() {
             val fresh = stillSafe()
             val validTimer = when {
                 !automatic -> true
-                next != null -> fresh != null && canFollowUp(fresh, next)
+                next != null -> fresh != null && followUpBlock(fresh, next) == null
                 else -> canSchedule(target.id, SystemClock.elapsedRealtime())
             }
             if (!validTimer || fresh == null ||
@@ -387,7 +401,8 @@ class MonitorService : Service() {
                     reservedAt = prefs.limit().lastTry
                     startedAt = SystemClock.elapsedRealtime()
                     tracker.startingAttempt()
-                    val event = Event(if (automatic) EventType.AUTO else EventType.MANUAL, fresh.mode, note = step.name)
+                    val event = Event(if (automatic) EventType.AUTO else EventType.MANUAL, fresh.mode,
+                        note = if (twoSteps) ReconnectMode.STAGED.name else step.name)
                     journal.track(current, listOf(event), target)
                 }
                 reserved
@@ -449,9 +464,9 @@ class MonitorService : Service() {
                 } else if (success && !interrupted) {
                     tracker.awaitResult(now, automatic, step.radio)
                     observingStep = step
-                    if (twoSteps && plan != null && revision == configRevision && tracker.saCount == saCount &&
-                        prefs.radioAllowed(plan) && prefs.limit().remainingToday > 0) {
+                    if (twoSteps && plan != null && revision == configRevision && tracker.saCount == saCount) {
                         afterData = FollowUp(plan, attempt.route, reservedAt)
+                        feedback = "1단계 완료 · 모바일 데이터를 다시 켰어요."
                     }
                 }
             }
@@ -480,12 +495,16 @@ class MonitorService : Service() {
         countingStep = null
     }
 
-    private fun cancelFollowUp() {
+    private fun cancelFollowUp(reason: String) {
         val next = afterData ?: return
         afterData = null
         if (countingStep == Step.SECOND) cancelCountdown()
-        if (current.line.id == next.plan.target.id && current.mode.fallback) {
-            val event = Event(EventType.FOLLOW_UP_CANCELLED, current.mode)
+        val target = next.plan.target
+        if (current.line.id != target.id) {
+            journal.track(current, listOf(Event(EventType.FOLLOW_UP_CANCELLED, Mode.UNKNOWN, note = reason)),
+                Line(target.id, "SIM ${target.slot + 1}"))
+        } else if (current.mode != Mode.SA && current.mode != Mode.AIRPLANE) {
+            val event = Event(EventType.FOLLOW_UP_CANCELLED, current.mode, note = reason)
             journal.track(current, listOf(event))
             feedback = event.description()
         }

@@ -69,6 +69,8 @@ data class Reading(
     val block: String? = "회선을 확인하고 있어요.",
     val manualBlock: String? = block,
     val band: BandReading = BandReading(),
+    // An observation may wait for a transport. This never grants permission to switch it.
+    val awaitingData: Boolean = false,
 )
 
 enum class EventType {
@@ -347,6 +349,16 @@ data class Guard(
     val active: Int, val default: Int, val enabled: Boolean, val airplane: Boolean,
     val route: Route, val idle: Boolean, val roaming: Boolean, val connected: Boolean,
 ) {
+    fun awaitingData(target: Int, allowVpn: Boolean): Boolean =
+        target >= 0 && active == target && default == target && enabled && !airplane && idle && !roaming &&
+            when (route) {
+                Route.NONE -> true
+                Route.VPN_UNKNOWN -> allowVpn
+                Route.VPN_MOBILE -> allowVpn && !connected
+                Route.MOBILE -> !connected
+                else -> false
+            }
+
     fun blocked(target: Int, allowVpn: Boolean = false, automatic: Boolean = true): String? = when {
         target < 0 || active != target || default != target -> "기본 SIM과 실제 데이터 SIM이 같아야 해요."
         airplane || !enabled -> "비행기 모드와 모바일 데이터 설정을 확인하세요."

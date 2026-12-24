@@ -16,7 +16,7 @@ internal enum class PinSource(val label: String) {
 
 internal data class SitePin(
     val point: Position, val source: PinSource, val samples: Int = 0, val vintage: Int = 0,
-    val areaMatched: Boolean = false, val radius: Int? = null
+    val areaMatched: Boolean = false, val radius: Int? = null, val powerOnly: Boolean = false
 ) {
     val isMls get() = vintage < 0
     val isPublic get() = vintage != 0 || source == PinSource.ONLINE
@@ -28,7 +28,7 @@ internal data class SitePin(
     }
 }
 
-internal data class Lookup(val pin: SitePin? = null, val reason: String = "")
+internal data class Lookup(val pin: SitePin? = null, val reason: String = "", val alternatives: List<SitePin> = emptyList())
 
 /**
  * Sorted by RAT + MNC + full cell ID, then TAC. All entries are public, never user records.
@@ -139,7 +139,8 @@ internal class NearbyCells(private val signal: Signal, private val center: Posit
 
     fun at(phone: Position): Lookup {
         val valid = hits.filter { it.point.distanceFrom(phone) <= MAX_DISTANCE }
-        return if (valid.size > 1) Lookup(reason = "셀 코드가 여러 지역과 일치해요.")
+        return if (valid.size > 1) Lookup(reason = "셀 코드가 여러 지역과 일치해요.",
+            alternatives = valid.distinctBy { it.point }.sortedBy { it.point.distanceFrom(phone) }.take(8))
             else Lookup(valid.singleOrNull())
     }
 }

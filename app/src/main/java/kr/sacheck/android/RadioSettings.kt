@@ -22,7 +22,7 @@ fun MainActivity.chooseMethod() {
             val description = when (choice) {
                 ReconnectMode.DATA -> "이 SIM의 모바일 데이터만 잠시 껐다 켜요."
                 ReconnectMode.RADIO -> "이 SIM의 무선 전원을 껐다 켜서 망에 다시 등록해요."
-                ReconnectMode.STAGED -> "먼저 데이터를 다시 연결해요. 자동 1단계 후 90초 뒤에도 LTE·NSA면 15초 전에 알리고 무선 전원을 재시작해요. 수동 시도 뒤에는 자동으로 2단계에 넘어가지 않아요."
+                ReconnectMode.STAGED -> "1단계는 모바일 데이터를 껐다 켜요. 자동 1단계가 끝난 뒤 90초가 지나도 LTE·NSA면 15초 전에 알려요.\n\n2단계는 데이터 SIM의 무선 전원을 껐다 켜서 망에 다시 등록해요. 비행기 모드는 그대로 둬요. 수동으로 시작한 경우에는 2단계도 직접 눌러야 해요."
                 ReconnectMode.FLIGHT -> "휴대폰 전체의 비행기 모드를 약 3초간 켰다가 꺼요. 이 회선에서만 실행 조건을 판단하지만 모든 SIM의 연결이 끊깁니다."
             }
             val risk = when (choice) {
@@ -129,7 +129,7 @@ fun MainActivity.autoConsent(r: Reading, dataOnly: Boolean = false) {
     val what = when (mode) {
         ReconnectMode.DATA -> "15초 전에 알리고 모바일 데이터를 껐다 켜요."
         ReconnectMode.RADIO -> "15초 전에 알리고 무선 전원을 재시작해요."
-        ReconnectMode.STAGED -> "15초 예고 후 데이터를 다시 연결해요. 90초 뒤에도 NSA·LTE면 다시 15초 전에 알리고 무선 전원을 재시작해요. 두 단계가 각각 하루 한도에 포함됩니다."
+        ReconnectMode.STAGED -> "1단계는 15초 예고 후 모바일 데이터를 껐다 켜요. 90초 뒤에도 LTE·NSA이고 원래 경로가 15초 이상 안정적이면 다시 15초 전에 알려요. 2단계는 데이터 SIM의 무선 전원을 껐다 켜서 망에 다시 등록해요. 각 단계가 하루 한도에 포함됩니다."
         ReconnectMode.FLIGHT -> "15초 전에 알리고 휴대폰 전체의 비행기 모드를 약 3초간 켰다 꺼요."
     }
     val risk = when {

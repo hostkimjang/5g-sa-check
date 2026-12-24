@@ -53,10 +53,51 @@ data class SimPlan private constructor(val target: SimSlot, val peers: List<SimS
 data class FollowUp(val plan: SimPlan, val route: Route, val reservedAt: Long) {
     fun permitted(current: Reading, activePlan: SimPlan?, method: ReconnectMode,
                   autoId: Int, verified: Boolean, budget: Limit): Boolean =
-        current.line.id == plan.target.id && activePlan == plan && current.route == route &&
-            current.block == null && current.mode.fallback && method == ReconnectMode.STAGED &&
-            autoId == plan.target.id && verified && budget.lastTry == reservedAt &&
-            budget.remainingToday > 0
+        blocked(current, activePlan, method, autoId, verified, budget) == null
+
+    /** Only the passive observation can survive a missing route. The warning, binder and
+     * switch all require the original transport and strictly positive safety checks. */
+    fun blocked(current: Reading, activePlan: SimPlan?, method: ReconnectMode,
+                autoId: Int, verified: Boolean, budget: Limit, observing: Boolean = false): String? {
+        val original = plan.target.id
+        when {
+            current.line.id != original || activePlan != plan -> return "데이터 회선이나 SIM 구성이 바뀌었어요."
+            method != ReconnectMode.STAGED || autoId != original || !verified ->
+                return "단계별 재연결 허용 상태가 바뀌었어요."
+            budget.lastTry != reservedAt -> return "다른 재연결 시도가 있었어요."
+            budget.remainingToday == 0 -> return "오늘 자동 재연결 한도를 모두 썼어요."
+            route != Route.MOBILE && route != Route.VPN_MOBILE -> return "원래 모바일 경로를 확인할 수 없어요."
+        }
+        val recoveringRoute = current.route == route || current.route == Route.NONE ||
+            route == Route.VPN_MOBILE && (current.route == Route.VPN_UNKNOWN || current.route == Route.MOBILE)
+        if (observing && recoveringRoute && (current.mode == Mode.UNKNOWN && current.awaitingData ||
+                current.mode.fallback && (current.awaitingData || current.block == null))) return null
+        if (current.mode == Mode.UNKNOWN) return current.block ?: current.mode.label
+        if (!current.mode.fallback) return current.mode.label
+        current.block?.let { return it }
+        return if (current.route != route) "연결 경로가 ${route.label}에서 ${current.route.label}(으)로 바뀌었어요." else null
+    }
+}
+
+/** Waiting is deliberately distinct from permission to start the second countdown. */
+internal sealed interface SecondStep {
+    data object Wait : SecondStep
+    data object Warn : SecondStep
+    data class Cancel(val reason: String) : SecondStep
+}
+
+internal fun FallbackTracker.reviewSecond(now: Long, events: List<Event>, warning: Boolean,
+                                         blocker: (observing: Boolean) -> String?): SecondStep {
+    val observing = remainingObservation(now) != null
+    blocker(observing && !warning)?.let { return SecondStep.Cancel(it) }
+    return when {
+        observing || warning -> SecondStep.Wait
+        events.none { it.type == EventType.STILL_LOW } ->
+            SecondStep.Cancel("1단계 후 SA 확인 결과가 불확실해요.")
+        remainingSafeWait(now, COUNTDOWN)?.let { it <= 0 } != true ->
+            SecondStep.Cancel("원래 모바일 경로와 보호 조건이 15초 동안 유지되지 않았어요.")
+        else -> SecondStep.Warn
+    }
 }
 
 /** A write is always bound to one immutable target. No global or peer power API is exposed. */

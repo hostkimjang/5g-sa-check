@@ -6,9 +6,19 @@ import kotlin.math.hypot
 
 internal const val MEASURE_AGE = 12_000L
 
-data class RadioMeasure(val at: Long, val dbm: Int?, val ta: Int?, val nrIndex: Int? = null) {
+data class NrQuality(val rsrq: Int?, val sinr: Int?) {
+    val text get() = listOfNotNull(rsrq?.let { "RSRQ $it dB" }, sinr?.let { "SINR $it dB" }).joinToString("  ·  ")
     companion object {
-        fun from(rat: Rat, at: Long, power: Int, advance: Int?): RadioMeasure? {
+        fun from(rsrq: Int?, sinr: Int?): NrQuality? =
+            NrQuality(rsrq?.takeIf { it in -43..20 }, sinr?.takeIf { it in -23..40 })
+                .takeIf { it.rsrq != null || it.sinr != null }
+    }
+}
+
+data class RadioMeasure(val at: Long, val dbm: Int?, val ta: Int?, val nrIndex: Int? = null,
+                        val quality: NrQuality? = null) {
+    companion object {
+        fun from(rat: Rat, at: Long, power: Int, advance: Int?, quality: NrQuality? = null): RadioMeasure? {
             val dbm = when (rat) {
                 Rat.LTE -> power.takeIf { it in -140..-43 }
                 Rat.NR -> power.takeIf { it in -156..-31 }
@@ -18,7 +28,7 @@ data class RadioMeasure(val at: Long, val dbm: Int?, val ta: Int?, val nrIndex: 
             val ta = advance?.takeIf { rat == Rat.LTE && it in 0..1282 }
             val nr = advance?.takeIf { rat == Rat.NR && it in 1..3846 }
             if (at <= 0 || dbm == null && ta == null && nr == null) return null
-            return RadioMeasure(at, dbm, ta, nr)
+            return RadioMeasure(at, dbm, ta, nr, quality.takeIf { rat == Rat.NR })
         }
     }
 }
@@ -40,7 +50,8 @@ internal data class SurveyKey(val sub: Int, val cell: String, val channel: Int, 
 }
 
 internal data class SurveySample(
-    val point: Position, val wall: Long, val dbm: Int?, val ta: Int?, val nrIndex: Int? = null
+    val point: Position, val wall: Long, val dbm: Int?, val ta: Int?, val nrIndex: Int? = null,
+    val quality: NrQuality? = null, val snapshot: TowerSnapshot? = null
 )
 
 internal const val METRES_PER_DEGREE = 111195.0
@@ -49,11 +60,20 @@ internal fun Position.eastFrom(origin: Position) = ((lon - origin.lon + 540.0).m
 internal fun Position.northFrom(origin: Position) = (lat - origin.lat) * METRES_PER_DEGREE
 internal fun Position.distanceFrom(origin: Position) = hypot(eastFrom(origin), northFrom(origin))
 
+/** Use the same age, consent and accuracy limits for movement and transition measurements. */
+internal fun RadioMeasure.matches(fix: Position, mono: Long, started: Long): Boolean {
+    val age = mono - at
+    val locationAge = fix.age * 1000L
+    return fix.valid && fix.accuracy <= 35 && abs(fix.lat) <= 85.0 && locationAge <= MEASURE_AGE &&
+        at >= started && mono - locationAge >= started && age in 0..MEASURE_AGE && abs(age - locationAge) <= 5_000
+}
+
 /** Extra samples never create transitions or contribute to dwell time. */
 internal class SurveyRecorder {
     private var previous: Pair<SurveyKey, SurveySample>? = null
     private var lastReport = 0L
-    private var started = 0L
+    var started = 0L
+        private set
 
     fun clear() { previous = null; lastReport = 0; started = 0 }
 
@@ -62,12 +82,9 @@ internal class SurveyRecorder {
         if (level != Recording.SURVEY || reading == null) { clear(); return null }
         if (started == 0L) started = mono
         val band = reading.band
-        if (!band.active || fix == null || !fix.valid || fix.accuracy > 35 || fix.age > 12 ||
-            abs(fix.lat) > 85.0) return null
-        val measure = band.measure ?: return null
+        if (!band.active || fix == null) return null
+        val measure = band.measure?.takeIf { it.matches(fix, mono, started) } ?: return null
         val age = mono - measure.at
-        if (measure.at < started || age !in 0..MEASURE_AGE || abs(age - fix.age * 1000L) > 5_000 ||
-            mono - fix.age * 1000L < started) return null
         val signal = Signal(reading.mode, band.key, band.alias, band.channel)
         val key = SurveyKey.from(reading.line, signal) ?: return null
         val prior = previous
@@ -77,7 +94,8 @@ internal class SurveyRecorder {
             if (fix.distanceFrom(last) < maxOf(25, fix.accuracy + last.accuracy)) return null
         }
         val next = key to SurveySample(fix, wall - age, measure.dbm,
-            measure.ta.takeIf { key.rat == Rat.LTE }, measure.nrIndex.takeIf { key.rat == Rat.NR })
+            measure.ta.takeIf { key.rat == Rat.LTE }, measure.nrIndex.takeIf { key.rat == Rat.NR },
+            measure.quality.takeIf { key.rat == Rat.NR })
         lastReport = measure.at
         previous = next
         return next

@@ -91,7 +91,9 @@ internal class TowerPanel(
                         journal.towerAt(query, data?.candidate) { result ->
                             if (version != request || !running || !query.sameRegistration(current())) return@towerAt
                             val remote = fetched?.takeIf { query.sameRegistration(it.first) }?.second
-                            present(if (remote != null) result.withPin(remote) else result, handover)
+                            val current = if (remote != null) result.withPin(remote) else result
+                            val visible = if (prefs.recording == Recording.SURVEY) data else null
+                            present(current.copy(observations = visible?.samples.orEmpty()), handover, visible)
                         }
                     }
                 }
@@ -133,41 +135,51 @@ internal class TowerPanel(
         reset()
     }
 
-    fun history(query: TowerQuery, area: Candidate?, summary: TextView? = null) {
+    fun history(query: TowerQuery, summary: TextView? = null, recalculate: Boolean = false) {
         reset()
         val version = request
         map.displayTower(null, summary == null, false)
-        journal.towerAt(query, area) { result ->
-            if (request != version || screen.isDestroyed || screen.isFinishing) return@towerAt
+        fun show(result: TowerResult) {
+            if (request != version || screen.isDestroyed || screen.isFinishing) return
             if (summary == null) present(result, true) else {
-                credit(result.pin)
+                credit(result)
                 map.displayTower(result, false)
                 val hint = when {
                     result.pin != null -> result.title + (result.separation?.let { "  ·  $it" } ?: "")
+                    result.alternatives.isNotEmpty() -> result.title
                     result.ring != null -> result.ring.label + "  ·  방향 미확인"
                     else -> "일치하는 좌표 없음  ·  기지국 보기"
                 }
-                summary.text = screen.getString(R.string.tower_link, hint)
+                val source = if (result.saved) "당시" else "재계산"
+                summary.text = screen.getString(R.string.tower_link, "$source  ·  $hint")
                 map.contentDescription = "${map.contentDescription} ${summary.text}."
             }
         }
+        val saved = if (!recalculate) query.asRecorded() else null
+        if (saved != null) show(saved) else journal.towerAt(query, null, ::show)
     }
 
-    private fun credit(pin: SitePin?) = with(screen) {
+    private fun credit(result: TowerResult) = with(screen) {
+        val pins = (result.alternatives + listOfNotNull(result.pin)).filter { it.isPublic }
         sourceBar.removeAllViews()
-        sourceBar.visibility = if (pin?.isPublic == true) View.VISIBLE else View.GONE
-        if (pin?.isPublic != true) return@with
+        sourceBar.visibility = if (pins.isNotEmpty()) View.VISIBLE else View.GONE
+        if (pins.isEmpty()) return@with
         val caption = SpannableStringBuilder()
         fun link(title: String, url: String) {
             caption.append(title, URLSpan(url), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        if (pin.isMls) {
-            caption.append("국내 셀 추출  ·  ")
+        if (pins.any { it.isMls }) {
+            if (pins.all { it.isMls }) caption.append("국내 셀 추출  ·  ")
             link("Mozilla MLS", "https://archive.org/details/MLS_Full_Cell_Export_Final")
             caption.append("  ·  ")
             link("CC0", "https://creativecommons.org/publicdomain/zero/1.0/")
-        } else {
-            caption.append(if (pin.source == PinSource.ONLINE) "셀 좌표  ·  " else "국내 셀 자료 가공  ·  ")
+        }
+        if (pins.any { !it.isMls }) {
+            caption.append(when {
+                caption.isNotEmpty() -> "   /   "
+                result.pin?.source == PinSource.ONLINE -> "셀 좌표  ·  "
+                else -> "국내 셀 자료 가공  ·  "
+            })
             link("OpenCellID", "https://opencellid.org")
             caption.append("  ·  ")
             link("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")
@@ -181,28 +193,48 @@ internal class TowerPanel(
         sourceBar.put(notice, weight = 1f)
     }
 
-    private fun present(result: TowerResult, resetView: Boolean): Unit = with(screen) {
+    private fun present(result: TowerResult, resetView: Boolean, survey: SurveyResult? = null): Unit = with(screen) {
         val query = result.query
         val cell = query.reference
         val pin = result.pin
         val old = lastResult
         lastResult = result
         val zoom = resetView || old == null || old.pin != pin || old.ring?.ta != result.ring?.ta ||
+            old.observations.size != result.observations.size ||
             (centerFix == null) != (query.phone == null) ||
             centerFix?.let { p -> query.phone?.distanceFrom(p)?.let { it > 120 } } == true
         if (zoom) centerFix = query.phone
         map.displayTower(result, true, zoom)
-        credit(pin)
+        credit(result)
         details.removeAllViews()
         val meta = details.put(row())
         meta.dot(markColor(query.signal.mode))
         val summary = listOf(query.line.label, query.signal.mode.mark, query.signal.bands).joinToString("  ·  ")
         meta.put(text(summary, 14, ink, 650), left = 7, weight = 1f)
-        meta.put(text(if (query.current) "실시간" else "기록", 13, accent, 680))
-        val headline = details.put(row(), top = 9)
-        headline.put(text(result.title, 18, ink, 730), weight = 1f)
+        meta.put(text(when {
+            query.current -> "실시간"
+            result.saved -> "관측 당시 저장"
+            else -> "다시 계산"
+        }, 13, accent, 680))
+        if (!query.current) {
+            val stamp = clock.format(Date(query.visit.at))
+            details.label("$stamp  ·  " + if (result.saved) "당시 자료와 측정값" else "현재 자료와 이 시각까지의 측정값",
+                13, muted, top = 5)
+        }
+        val title = text(result.title, 18, ink, 730)
         val hint = result.separation ?: result.ring?.label
-        if (hint != null) headline.put(text(hint, 15, accent, 700))
+        val distance = hint?.let { text(it, 15, accent, 700) }
+        val panel = details.width.takeIf { it > 0 } ?: list.layoutParams.width.takeIf { it > 0 } ?: widthDp.dp
+        val available = panel - details.paddingLeft - details.paddingRight
+        if (distance != null && title.paint.measureText(result.title) +
+                distance.paint.measureText(distance.text.toString()) + 12.dp > available) {
+            details.put(title, top = 9)
+            details.put(distance, top = 3)
+        } else {
+            val headline = details.put(row(), top = 9)
+            headline.put(title, weight = 1f)
+            if (distance != null) headline.put(distance)
+        }
         val info = details.put(col(), top = 9).apply {
             background = shape(if (pin == null) pageColor else soft, 14)
             pad(13, 11)
@@ -211,11 +243,26 @@ internal class TowerPanel(
             val source = listOfNotNull(pin.database.ifBlank { null },
                 if (pin.areaMatched && pin.source != PinSource.RELATED) "TAC 일치" else null,
                 if (pin.samples > 0 && pin.isPublic && pin.source != PinSource.RELATED)
-                    "표본 ${pin.samples}건" else null).joinToString("  ·  ")
+                    "표본 ${pin.samples}건" else null).joinToString(" · ")
             if (source.isNotEmpty()) info.label(source, 13, accent, 680)
             info.label(result.coordinates.orEmpty(), 15, ink, 650, 3)
         }
         info.label(result.note, 14, if (pin == null) ink else muted, top = if (pin != null) 5 else 0)
+        if (result.alternatives.isNotEmpty()) {
+            info.label("지역 코드(TAC)를 저장하지 않아 한 곳을 정할 수 없어요. 번호는 가까운 순서예요.", 13, muted, top = 5)
+            result.alternatives.forEachIndexed { index, option ->
+                val distance = query.phone?.let { directionTo(it, option.point) }.orEmpty()
+                val label = "${index + 1}   ${option.database}  ·  $distance"
+                details.put(action(label, color = soft, tint = accent) { map.centerAlternative(index) }, top = 5)
+            }
+        }
+        if (query.current && survey != null && prefs.recording == Recording.SURVEY) {
+            val points = survey.samples.size
+            if (pin == null || points > 0)
+                info.label("같은 셀 ${points}곳  ·  TA ${survey.withTa}곳  ·  세기 ${survey.withPower}곳", 13, accent, 650, 7)
+            if (pin == null) info.label(survey.reason, 13, muted, top = 4)
+            if (points > 0) info.label("점은 휴대폰 측정 위치예요. 신호가 강하면 초록, 보통이면 주황, 약하면 빨강이에요.", 13, muted, top = 4)
+        }
         if (result.ring != null) {
             val line = if (result.ring.ta == 0) "TA 0은 근거리 단서예요. 방향은 알 수 없어요."
                 else "보라색 띠는 휴대폰 기준 거리예요. 반사나 중계기로 오차가 생길 수 있어요."
@@ -226,17 +273,39 @@ internal class TowerPanel(
             options.put(action("기지국 확대", Glyph.PIN) { map.centerTower() }, weight = 1f)
             options.put(action("전체 보기", color = faint, tint = ink) { map.fit() }, left = 7, weight = 1f)
         }
+        if (!query.current && query.visit.snapshot != null) {
+            val label = if (result.saved) "현재 자료로 다시 계산" else "관측 당시 결과 보기"
+            details.put(action(label, Glyph.CLOCK, color = faint, tint = ink) {
+                history(query, recalculate = result.saved)
+            }, top = 7)
+        }
+        val channel = listOfNotNull(query.signal.cellLabel?.let { "셀 코드 $it" }, query.signal.channelLabel)
+            .joinToString("  ·  ")
+        val strength = listOfNotNull(query.dbm?.let { "RSRP $it dBm" }, query.nrIndex?.let { "5G TA $it" },
+            query.quality?.text).joinToString("  ·  ")
         val id = listOfNotNull(cell?.plmn, cell?.idLabel, cell?.tac?.let { "TAC $it" },
             cell?.pci?.let { "PCI $it" }).joinToString("  ·  ")
         if (id.isNotEmpty()) details.label(id, 14, ink, 640, 11)
+        if (channel.isNotEmpty()) details.label(channel, 13, muted, top = 6)
+        if (strength.isNotEmpty()) details.label(strength, 13, accent, 650, 4)
         cell?.enb?.let { details.label("eNB $it  ·  셀 ${cell.sector}  ·  일반 LTE 20+8비트 가정", 13, muted, top = 4) }
-        val radio = listOfNotNull(query.signal.cellLabel?.let { "셀 코드 $it" }, query.signal.channelLabel,
-            query.dbm?.let { "$it dBm" }).joinToString("  ·  ")
-        if (radio.isNotEmpty()) details.label(radio, 13, muted, top = 6)
+        if (cell?.rat == Rat.NR) {
+            details.label("gNB ID는 사업자의 비트 길이에 따라 달라요. 셀 대조에는 NCI 전체를 써요.", 13, muted, top = 5)
+            details.put(action("gNB ID 길이별 계산", color = faint, tint = ink) {
+                if (!query.sameRegistration(current())) return@action
+                val values = (22..32).joinToString("\n") { bits ->
+                    val split = requireNotNull(cell.gnb(bits))
+                    "${bits}비트   gNB ${split.first}  ·  셀 ${split.second}"
+                }
+                android.app.AlertDialog.Builder(screen).setTitle("NCI ${cell.id} 계산 예시")
+                    .setMessage("아래는 누른 시점의 NCI를 길이별로 나눈 값이에요. 실제 사용 길이는 통신사 설정을 확인해야 해요.\n\n$values")
+                    .setPositiveButton("닫기", null).show()
+            }, top = 6)
+        }
         val at = clock.format(Date(query.visit.at))
         val location = query.phone?.let { "휴대폰 위치 ±${it.accuracy}m" }
             ?: "휴대폰 위치 없음 · 지도용 위치 기록과 위치 설정을 확인하세요."
-        details.label("$at  ·  $location", 13, muted, top = 5)
+        details.label(if (query.current) "$at  ·  $location" else location, 13, muted, top = 5)
         if (query.current && prefs.recording < Recording.SURVEY) {
             details.label("설정에서 이동 중 신호 측정을 켜면 LTE TA를 받을 때 거리 띠가 표시돼요.", 13, muted, top = 6)
         }

@@ -10,6 +10,11 @@ internal object StationStore {
             name TEXT NOT NULL, source TEXT NOT NULL, operator TEXT NOT NULL,
             hz INTEGER NOT NULL, cell TEXT NOT NULL, added INTEGER NOT NULL,
             PRIMARY KEY(lat, lon, mask, source, operator, hz, cell))""")
+        indexCells(db)
+    }
+
+    fun indexCells(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS station_cell ON stations(cell,added)")
     }
 
     private fun count(db: SQLiteDatabase, since: Long): Int =
@@ -48,13 +53,13 @@ internal object StationStore {
         } finally { db.endTransaction() }
     }
 
-    fun forCell(db: SQLiteDatabase, visit: Observation, since: Long): SitePin? {
+    fun forCell(db: SQLiteDatabase, visit: Observation, since: Long, until: Long = Long.MAX_VALUE): SitePin? {
         val cell = visit.signal.cell ?: return null
         val service = visit.signal.siteMask
         if (cell.length != 12 || service == 0) return null
-        val sql = "SELECT DISTINCT lat,lon FROM stations WHERE added>=? AND source='CSV' " +
+        val sql = "SELECT DISTINCT lat,lon FROM stations WHERE added BETWEEN ? AND ? AND source='CSV' " +
             "AND cell=? AND (mask & ?) != 0 LIMIT 2"
-        return db.rawQuery(sql, arrayOf(since.toString(), cell, service.toString())).use { c ->
+        return db.rawQuery(sql, arrayOf(since.toString(), until.toString(), cell, service.toString())).use { c ->
             if (c.count != 1 || !c.moveToFirst()) null
             else SitePin(Position(c.getInt(0) / 1e6, c.getInt(1) / 1e6, 0, 0), PinSource.UPLOAD)
         }
