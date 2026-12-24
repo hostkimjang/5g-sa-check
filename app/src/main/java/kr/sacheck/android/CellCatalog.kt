@@ -16,7 +16,8 @@ internal enum class PinSource(val label: String) {
 
 internal data class SitePin(
     val point: Position, val source: PinSource, val samples: Int = 0, val vintage: Int = 0,
-    val areaMatched: Boolean = false, val radius: Int? = null, val powerOnly: Boolean = false
+    val areaMatched: Boolean = false, val radius: Int? = null, val powerOnly: Boolean = false,
+    val provisional: Boolean = false, val sectors: Int = 1
 ) {
     val isMls get() = vintage < 0
     val isPublic get() = vintage != 0 || source == PinSource.ONLINE

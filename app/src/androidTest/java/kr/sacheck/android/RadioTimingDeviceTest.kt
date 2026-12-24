@@ -49,9 +49,28 @@ class RadioTimingDeviceTest {
             }
             assertTrue(target >= 0)
             assertTrue("initial DATA_CONNECTED", initial.await(6, TimeUnit.SECONDS))
+            val slot = requireNotNull(ctx.simPlan(target)).target
+            fun verifySlot(expected: PeerData) {
+                val start = SystemClock.elapsedRealtime()
+                val changes = mutableListOf<Pair<Long, PeerData?>>()
+                do {
+                    val state = ctx.dataForSlot(slot)
+                    if (changes.lastOrNull()?.second != state || changes.isEmpty())
+                        changes.add((SystemClock.elapsedRealtime() - start) to state)
+                    if (state == expected) break
+                    SystemClock.sleep(50)
+                } while (SystemClock.elapsedRealtime() - start < 1800)
+                // The state getter may briefly lag the callback. Require convergence
+                // during the same host-controlled state, before the next edge.
+                assertEquals("after $expected callback, slot data $changes", expected, changes.last().second)
+            }
+            verifySlot(PeerData.CONNECTED)
+            assertNull(ctx.dataForSlot(slot.copy(slot = slot.slot + 1)))
             check(ready.createNewFile())
             assertTrue("DATA_DISCONNECTED", down.await(20, TimeUnit.SECONDS))
+            verifySlot(PeerData.DISCONNECTED)
             assertTrue("DATA_CONNECTED after recovery", up.await(20, TimeUnit.SECONDS))
+            verifySlot(PeerData.CONNECTED)
         } finally {
             ready.delete()
             runner.runOnMainSync { radio.close() }
@@ -84,7 +103,7 @@ class RadioTimingDeviceTest {
     @Test fun timedAndLegacyEventsShareTheSameJournalQuery() {
         SQLiteDatabase.create(null as SQLiteDatabase.CursorFactory?).use { db ->
             Journal.get(ctx).onCreate(db)
-            val timing = RadioTiming(2300, 3500, 4800)
+            val timing = RadioTiming(2300, 3500, 4800, 750, listOf(PeerReading(1, 1100, PeerData.OTHER)))
             val legacy = Event(EventType.RADIO_TOGGLED, Mode.LTE, 6900, "망 재등록 확인")
             val guarded = legacy.copy(type = EventType.RADIO_PEER_LOSS, note = "보조 SIM 확인 필요")
             val events = listOf(legacy, guarded.withRadioTiming(timing))
@@ -114,7 +133,8 @@ class RadioTimingDeviceTest {
         val wall = System.currentTimeMillis()
         val stats = Stats(wall - 60_000, wall, null)
         val success = Event(EventType.RADIO_TOGGLED, Mode.LTE, 15_000, "망 재등록")
-        val measured = success.withRadioTiming(RadioTiming(10_000, 3500, 11_900))
+        val measured = success.withRadioTiming(RadioTiming(10_000, 3500, 11_900, 1400,
+            listOf(PeerReading(1, 9200, PeerData.CONNECTED))))
         val preview = InstrumentationRegistry.getArguments().getString("previewRadio") == "true"
         if (preview) check((Build.HARDWARE == "ranchu" || Build.MODEL.contains("sdk")) &&
             !MonitorService.live.running && !Options(ctx).monitoring)
@@ -136,7 +156,14 @@ class RadioTimingDeviceTest {
                 val texts = labels(panel).map { it.text.toString() }
                 assertTrue(texts.containsAll(listOf("13.5초", "10.0초", "3.5초")))
                 assertEquals(2, texts.count { it.contains("데이터 연결 공백 약 11.9초") })
-                assertTrue(texts.none { it.contains("radio1|") })
+                assertTrue(texts.containsAll(listOf("1.4초", "8.6초", "3.3초", "지연 진단")))
+                assertTrue(texts.any { it.contains("보조 SIM 2") && it.contains("9.2초") })
+                assertTrue(texts.none { it.contains("radio1|") || it.contains("radio2|") })
+                stats.add(Record(line, wall - 55_000, success.withRadioTiming(RadioTiming(1500, 2800, null))))
+                val repeated = screen.col()
+                screen.radioTimingCard(repeated, stats)
+                assertTrue(labels(repeated).any { it.text == "2회 중 1회" })
+                assertEquals(1, stats.gapCount)
                 val noEdges = Stats(0, 1, null)
                 noEdges.add(Record(line, 1, success.withRadioTiming(RadioTiming(500, 2300, null))))
                 val other = screen.col()

@@ -10,14 +10,16 @@ import kotlin.math.sqrt
 internal const val LTE_TA_METRES = 16.0 / 30_720_000 * 299_792_458 / 2
 internal const val MIN_RANGES = 4
 internal const val MIN_NR_RANGES = 6
-private const val MIN_SEPARATION = 25.0
+internal const val MIN_SEPARATION = 25.0
 internal const val SURVEY_RADIUS = 8000.0
 
 internal data class Candidate(
     val center: World, val radius: Int, val metresPerWorld: Double, val used: Int, val nr: Boolean = false,
-    val powerOnly: Boolean = false
+    val powerOnly: Boolean = false, val provisional: Boolean = false, val sectors: Int = 1
 ) {
     val label get() = when {
+        provisional -> "넓은 후보"
+        sectors > 1 -> "다중 셀 후보"
         powerOnly -> "세기 추정"
         nr -> "5G 후보"
         else -> "LTE 후보"
@@ -26,7 +28,7 @@ internal data class Candidate(
 internal data class SurveyResult(
     val samples: List<SurveySample>,
     val candidate: Candidate?,
-    val reason: String
+    val reason: String, val learning: NrLearning? = null
 ) {
     val strongest = samples.indices.filter { samples[it].dbm != null }
         .takeIf { indices -> indices.map { samples[it].dbm }.distinct().size > 1 }
@@ -136,7 +138,7 @@ private fun estimateNr(origin: Position, points: List<SurveySample>): SurveyResu
     return SurveyResult(points, candidate, "5G TA와 관측 위치가 한 가지 거리 가정에서 맞았어요. 점선은 실험적인 추정 범위이며 실제 안테나와 다를 수 있어요.")
 }
 
-internal fun analyzeSurvey(key: SurveyKey, origin: Position, data: List<SurveySample>): SurveyResult {
+internal fun surveyPoints(key: SurveyKey, origin: Position, data: List<SurveySample>): List<SurveySample> {
     val points = mutableListOf<SurveySample>()
     // Keep a single reading per area, preferring a timing measurement over power alone.
     for (raw in data) {
@@ -150,6 +152,11 @@ internal fun analyzeSurvey(key: SurveyKey, origin: Position, data: List<SurveySa
         if (points.size == 160) break
     }
     points.sortByDescending { it.wall }
+    return points
+}
+
+internal fun analyzeSurvey(key: SurveyKey, origin: Position, data: List<SurveySample>): SurveyResult {
+    val points = surveyPoints(key, origin, data)
     fun unavailable(reason: String) = SurveyResult(points, null, reason)
     if (points.isEmpty()) return unavailable("이 셀에 저장된 측정값이 없어요. 설정에서 ‘이동 중 신호 측정’을 켜고 이동해 보세요.")
     if (key.rat == Rat.NR) return estimateNr(origin, points)

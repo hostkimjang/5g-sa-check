@@ -18,7 +18,19 @@ class CellAliases(seed: ByteArray) {
             else -> return null
         }
         if (id !in range) return null
-        val bytes = mac.doFinal("$rat/$mcc/$mnc/$id".toByteArray())
+        return code("$rat/$mcc/$mnc/$id")
+    }
+
+    // Matching the shortest possible gNB prefix is only a prerequisite. Never
+    // persist the actual prefix or treat a match as proof of a common antenna.
+    internal fun family(cell: CellReference): String? {
+        val area = cell.tac?.takeIf { it in 1..16_777_214 } ?: return null
+        val prefix = cell.gnb(22)?.first?.takeIf { it > 0 } ?: return null
+        return code("site22/${cell.mcc}/${cell.mnc}/$area/$prefix")
+    }
+
+    private fun code(input: String): String {
+        val bytes = mac.doFinal(input.toByteArray())
         // The local tower index may compare many public entries with one historical code.
         val hex = "0123456789ABCDEF"
         return buildString(12) {

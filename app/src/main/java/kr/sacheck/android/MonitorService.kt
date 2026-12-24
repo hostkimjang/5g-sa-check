@@ -8,6 +8,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.widget.Toast
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 
 data class Live(
     val reading: Reading = Reading(),
@@ -54,6 +57,7 @@ class MonitorService : Service() {
     private var deadline = 0L
     private var cycling = false
     private var continuity: RadioContinuity? = null
+    private var peerSampler: ScheduledExecutorService? = null
     private var exiting = false
     private var feedback = ""
     private var offerFlightSettings = false
@@ -72,6 +76,30 @@ class MonitorService : Service() {
     }
 
     override fun onBind(intent: Intent?) = null
+
+    // Best effort, read-only and outside the Shizuku OFF/ON path. Only observations
+    // in the eventual request..OFF window are retained, never a subscriber number.
+    private fun startTiming(plan: SimPlan) {
+        val record = RadioContinuity(plan.target.id, plan.peers)
+        continuity = record
+        if (plan.peers.isEmpty()) return
+        runCatching {
+            val worker = Executors.newSingleThreadScheduledExecutor()
+            peerSampler = worker
+            worker.scheduleWithFixedDelay({
+                for (peer in plan.peers) record.peer(peer, dataForSlot(peer), SystemClock.elapsedRealtime())
+            }, 300, 1000, TimeUnit.MILLISECONDS)
+        }.onFailure {
+            peerSampler?.shutdownNow()
+            peerSampler = null
+        }
+    }
+
+    private fun stopTiming() {
+        peerSampler?.shutdownNow()
+        peerSampler = null
+        continuity = null
+    }
 
     private fun promote(bands: Boolean) {
         var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
@@ -404,7 +432,7 @@ class MonitorService : Service() {
                 if (reserved) {
                     reservedAt = prefs.limit().lastTry
                     startedAt = SystemClock.elapsedRealtime()
-                    if (step.radio) continuity = RadioContinuity(target.id)
+                    if (step.radio && plan != null) startTiming(plan)
                     tracker.startingAttempt()
                     val event = Event(if (automatic) EventType.AUTO else EventType.MANUAL, fresh.mode,
                         note = if (twoSteps) ReconnectMode.STAGED.name else step.name)
@@ -421,7 +449,7 @@ class MonitorService : Service() {
             activeStep = null
             val now = SystemClock.elapsedRealtime()
             val timing = radioTimes?.takeIf { it.request >= startedAt }?.let { continuity?.measured(it, now) }
-            continuity = null
+            stopTiming()
             val restoredPlan = if (step.needsPlan && response == CycleResult.OK) simPlan(target.id) else null
             val code = when {
                 response != CycleResult.OK -> response
@@ -550,6 +578,7 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         exiting = true
+        stopTiming()
         main.removeCallbacksAndMessages(null)
         locations.stop()
         radio?.close()

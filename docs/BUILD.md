@@ -1,6 +1,6 @@
 # 빌드와 검증
 
-[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.7.1 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.7.1)
+[사용 안내](GUIDE.md) · [안정판](https://github.com/hostkimjang/5g-sa-check/releases/latest) · [v1.8.0 시험판](https://github.com/hostkimjang/5g-sa-check/releases/tag/v1.8.0)
 
 ## 개발 환경
 
@@ -33,10 +33,10 @@ JDK와 Android SDK를 설정한 뒤 저장소 루트에서 실행합니다. Andr
 5ad9f0f9211da7a9911babf918a85d0e025ebb59c87bc8ef7fbe2555c3b07444
 ```
 
-같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.7.1 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
+같은 [릴리스](https://github.com/hostkimjang/5g-sa-check/releases)에서 APK와 `SHA256SUMS.txt`를 같은 폴더에 받은 뒤 PowerShell에서 실행합니다. 아래 예시는 v1.8.0 시험판입니다. 인증서와 정렬 검증에는 Android SDK Build Tools가 필요합니다. 시험판도 공개 배포 키를 쓰며 버전 코드가 증가합니다. 이전 버전 APK를 바로 덮어써서 되돌리기는 어렵습니다.
 
 ```powershell
-$apk = '.\5G-SA-Check-1.7.1.apk'
+$apk = '.\5G-SA-Check-1.8.0.apk'
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS.txt -First 1) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $expected) { throw '파일 해시 불일치' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
@@ -74,7 +74,7 @@ adb -e shell cmd location set-location-enabled true
 adb -e shell am instrument -w -e previewNsa true -e previewTower true kr.sacheck.android.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-`previewTower`는 감지를 꺼 둔 일회용 에뮬레이터에서만 실행합니다. 공개 자료에 있는 LTE 셀, 미수록 LTE 셀과 5G SA 모의 경로로 바꿔 이전 핀이 사라지는지 확인합니다. 이어서 저장한 결과와 현재 자료로 다시 계산한 결과를 오가고 시험용 관측·신호 행을 삭제합니다. 테스트 앱 캐시의 `tower-nr.png`, `tower-nr-saved.png`, `tower-saved.png`, `tower-options.png` 등으로 화면을 확인할 수 있습니다. 도로 지도는 OpenStreetMap에서 불러옵니다. 통신사에 셀을 조회하거나 API 키를 사용하지 않습니다.
+`previewTower`는 감지를 꺼 둔 일회용 에뮬레이터에서만 실행합니다. 공개 자료에 있는 LTE 셀, 미수록 LTE 셀과 5G SA 모의 경로로 바꿔 이전 핀이 사라지는지 확인합니다. 이어서 저장한 결과와 현재 자료로 다시 계산한 결과를 오가고 화면 재생성 후에도 선택한 30일 보기가 유지되는지 확인합니다. 끝나면 시험용 관측·신호·셀 묶음 행을 삭제합니다. 테스트 앱 캐시의 `tower-nr.png`, `tower-nr-saved.png`, `tower-nr-recent.png`, `tower-nr-broad.png`, `tower-nr-pair.png` 등으로 화면을 확인할 수 있습니다. 도로 지도는 OpenStreetMap에서 불러옵니다. 통신사에 셀을 조회하거나 API 키를 사용하지 않습니다.
 
 ### 무선 재시작 시간 시험
 
@@ -85,7 +85,15 @@ adb -e shell pm grant kr.sacheck.android android.permission.READ_PHONE_STATE
 adb -e shell am instrument -w -e class kr.sacheck.android.RadioTimingDeviceTest -e previewRadio true -e observeData true kr.sacheck.android.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-다른 창에서 같은 테스트 에뮬레이터의 `adb -e shell run-as kr.sacheck.android test -f cache/waiting-for-data-test`가 성공하면 20초 안에 에뮬레이터의 모바일 데이터를 잠깐 껐다 켭니다. 테스트 앱은 안드로이드가 제공하는 데이터 상태만 읽습니다. 모의 데이터 설정 변경은 Shizuku로 무선 전원을 껐다 켜는 시험과 범위가 다릅니다.
+모의 SIM이 로드되고 데이터가 연결된 뒤 실행하세요. 다른 창에서 같은 테스트 에뮬레이터의 `adb -e shell run-as kr.sacheck.android test -f cache/waiting-for-data-test`가 성공하면 20초 안에 에뮬레이터의 모바일 데이터를 끄고 약 2.5초 뒤 다시 켭니다. 테스트 앱은 안드로이드가 제공하는 데이터 상태만 읽습니다. 끊김과 복구 알림을 받고 각각 1.8초 이내에 지정한 슬롯의 상태 조회도 일치해야 통과합니다. 모의 데이터 설정 변경은 Shizuku로 무선 전원을 껐다 켜는 시험과 범위가 다릅니다.
+
+## v1.8.0 시험판 확인 범위
+
+- 단위 테스트 139개가 통과했습니다. Android 16(API 36) 단일 SIM 에뮬레이터에서 1080×2520과 1712×2224로 계측 테스트를 각각 42개 통과했습니다. Debug·Local·Release 빌드와 Lint 오류는 없었습니다. 각 빌드에 기존 비공개 API 경고 5건과 전화 기능 필수 선언 경고 1건이 남았습니다.
+- SQLite 6에서 7로 올리면 `nr_family`와 인덱스가 추가됩니다. 기존 관측과 신호 기록을 다시 쓰지 않습니다. 이동 측정과 전환 시점의 신호를 합치고, 중복·다른 회선·다른 채널·기간 밖의 값과 추정 좌표를 제외하는지 확인했습니다. 관측 당시 결과, 당시까지의 재계산, 최근 30일 결과를 구분합니다. 셀 기록을 삭제하면 셀 묶음도 지워집니다.
+- 같은 합성 경로로 기본 추정과 추가 비교를 실행했습니다. 한 셀을 12곳에서 관측하고 120도·180도 두 경로를 15도씩 회전한 48가지 조건입니다. 기존 기본 추정은 0건, 새 비교는 48건에서 넓은 후보를 표시했습니다. 직선·고정 위치와 세기 변화가 없는 경로는 제외했습니다. 실제 기지국 적중률이나 오차를 측정한 실험은 아닙니다.
+- 5G 두 셀에서 각각 12곳의 서로 다른 세기 분포를 넣고 두 방향으로 전환했습니다. 단일 셀과 다중 셀 후보를 구별하고 전환 당시 저장한 결과와 30일 재계산을 지도에서 확인했습니다. 원본 ID를 저장하지 않으므로 업데이트 전에만 관측한 셀들은 새 비교 코드가 생길 때까지 개별 셀 단위로 처리합니다.
+- 무선 재시작의 꺼짐 시각은 모의 시계로 검증합니다. 에뮬레이터의 데이터 전환 시험에서는 끊김·복구 알림 직후 상태 조회에 이전 값이 잠시 남았습니다. 보조 SIM은 종료 전 마지막 두 번의 관측이 일치해야 표시하고, 두 값이 다르거나 누락되면 표시하지 않습니다. 실제 듀얼 SIM 수신과 폴드7·One UI 9의 Shizuku 무선 전원 제어 시간은 확인하지 못했습니다.
 
 ## v1.7.1 시험판 확인 범위
 

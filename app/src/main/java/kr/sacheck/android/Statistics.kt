@@ -80,6 +80,10 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
     var gapCount = 0
         private set
     private var gapTotalMs = 0L
+    var timedRestarts = 0
+        private set
+    var tenSecondRestarts = 0
+        private set
     val meanRadioGap get() = if (gapCount > 0) gapTotalMs / gapCount else null
     var flightAttempts = 0
     var afterRadio = 0
@@ -151,6 +155,8 @@ class Stats(val from: Long, val to: Long, val filter: Int?, zone: ZoneId = ZoneI
         if (recent.size < HISTORY_LIMIT && r.event.type != EventType.LOSS) recent.add(r)
         r.event.radioTiming?.let { timing ->
             if (latestRadio == null) latestRadio = r
+            timedRestarts++
+            if (timing.nearTenSeconds) tenSecondRestarts++
             timing.gapMs?.let { gap ->
                 gapTotalMs += gap
                 gapCount++

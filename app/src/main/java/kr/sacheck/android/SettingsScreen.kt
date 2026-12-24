@@ -164,7 +164,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
         level >= Recording.CELLS) { toggleRecording(Recording.CELLS) }
     bands.setting("지도용 위치 기록", "첫 관측과 신호 변화 때 휴대폰 위치와 당시 기지국 추정 결과를 저장해요.",
         level >= Recording.PLACES) { toggleRecording(Recording.PLACES) }
-    bands.setting("이동 중 신호 측정", "같은 셀에서 이동하면 지점별 신호 세기, 5G 품질과 기지국 추정 결과를 남겨요.",
+    bands.setting("이동 중 신호 측정", "신호 세기와 5G 품질을 저장해요. 최근 30일의 이동·전환 기록으로 기지국 위치를 추정해요.",
         level == Recording.SURVEY) { toggleRecording(Recording.SURVEY) }
     if (level >= Recording.PLACES && live.bandSession) {
         bands.label(locationStatus(live), 13, accent, 600, 5)
@@ -188,7 +188,7 @@ fun MainActivity.settings(left: LinearLayout, right: LinearLayout) {
     info.label("안드로이드의 데이터 망 유형으로 SA를 판정해요. 5G 아이콘만으로는 보조 셀 연결, 슬라이싱이나 부스터 적용 여부를 확인할 수 없어요.", 14, muted, top = 11)
     info.label("기록은 기기에 30일 보관해요. 접속 셀의 원래 ID는 저장하지 않아요. 지도용 위치 기록을 켜면 좌표를 저장하고, 지도를 열면 OpenStreetMap에 IP 주소와 지도 영역이 전달돼요. 전파누리에는 직접 조회할 때만 승인키와 검색 조건을 보내요.", 14, muted, top = 10)
     info.label("기지국은 기기 안에서 대조해요. OpenCellID 직접 조회를 선택하고 확인하면 현재 셀의 망·통신사·TAC·ID와 본인 API 키가 한 번 전송돼요.", 14, muted, top = 8)
-    info.setting("셀·위치 기록 삭제", "이동 중 신호와 추가한 무선국도 지워요. 밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
+    info.setting("셀·위치 기록 삭제", "신호 측정, 5G 셀 묶음, 기지국 추정과 추가한 무선국도 지워요. 밴드와 모드 통계는 유지해요.", tint = danger) { eraseRecords(true) }
     info.setting("통계 및 기록 삭제", tint = danger) {
         eraseRecords(false)
     }

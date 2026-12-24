@@ -67,10 +67,11 @@ internal class SurveyPicker(private val screen: MapActivity) {
             val time = DateFormat.format("HH:mm", v.at)
             val detail = "$time  ·  ${v.line.label}  ·  ${v.signal.channelLabel}\n셀 ${v.signal.cellLabel}  ·  측정 ${entry.points}곳  ·  TA ${entry.timing}곳"
             body.divider(4)
-            body.setting("${v.signal.bands}  ·  $label", detail, tint = when (entry.candidate?.powerOnly) {
-                true -> alertColor
-                false -> if (dark) markColor(Mode.NSA) else android.graphics.Color.rgb(82, 64, 183)
-                null -> ink
+            body.setting("${v.signal.bands}  ·  $label", detail, tint = when {
+                entry.candidate == null -> ink
+                entry.candidate.sectors > 1 -> if (dark) android.graphics.Color.rgb(137, 185, 255) else android.graphics.Color.rgb(41, 87, 168)
+                entry.candidate.powerOnly -> alertColor
+                else -> if (dark) markColor(Mode.NSA) else android.graphics.Color.rgb(82, 64, 183)
             }) {
                 dialog.dismiss()
                 select(entry.index)

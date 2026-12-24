@@ -64,15 +64,18 @@ internal data class TowerQuery(
 internal data class TowerResult(
     val query: TowerQuery, val pin: SitePin?, val note: String, val ring: DistanceBand?,
     val alternatives: List<SitePin> = emptyList(), val saved: Boolean = false,
-    val observations: List<SurveySample> = emptyList()
+    val observations: List<SurveySample> = emptyList(),
+    val cumulative: Boolean = false, val survey: SurveyResult? = null
 ) {
-    val coordinates get() = pin?.point?.let {
+    val coordinates get() = pin?.takeUnless { it.provisional || it.sectors > 1 }?.point?.let {
         java.lang.String.format(java.util.Locale.ROOT, "%.5f, %.5f", it.lat, it.lon)
     }
-    val separation get() = if (query.phone != null && pin != null)
+    val separation get() = if (query.phone != null && pin != null && !pin.provisional && pin.sectors == 1)
         directionTo(requireNotNull(query.phone), pin.point) else null
     val title get() = when {
         alternatives.isNotEmpty() -> "기지국 후보 ${alternatives.size}곳"
+        pin?.provisional == true -> "5G 기지국 · 넓은 후보"
+        pin != null && pin.sectors > 1 -> "5G 기지국 · 다중 셀 후보"
         pin?.powerOnly == true -> "신호 세기 기반 추정"
         pin != null -> pin.source.label
         ring != null -> "LTE 거리 단서"
@@ -92,6 +95,8 @@ internal data class TowerResult(
         pin?.let { include(it.point, it.radius ?: 0) }
         alternatives.forEach { include(it.point, 0) }
         observations.forEach { include(it.point, 0) }
+        survey?.learning?.locations?.forEach { include(it, 0) }
+        survey?.learning?.supporting?.forEach { include(it, 0) }
     }
     fun withPin(remote: SitePin): TowerResult {
         val result = checkedPin(remote, query.phone, ring)
@@ -105,12 +110,15 @@ internal fun resolveTower(query: TowerQuery, local: Lookup, custom: SitePin?, ar
     val hint = query.distance
     val csv = custom?.let { checkedPin(it, query.phone, hint) }
     val measured = area?.let {
-        SitePin(it.center.coordinates(), PinSource.ESTIMATE, it.used, radius = it.radius, powerOnly = it.powerOnly)
+        SitePin(it.center.coordinates(), PinSource.ESTIMATE, it.used, radius = it.radius, powerOnly = it.powerOnly,
+            provisional = it.provisional, sectors = it.sectors)
     }?.let { checkedPin(it, query.phone, hint) }
     val matched = local.pin?.takeIf { it.source == PinSource.DATABASE && it.areaMatched }
     val pin = csv?.pin ?: matched ?: measured?.pin ?: local.pin
     val note = when {
         pin?.source == PinSource.UPLOAD -> "가져온 파일에서 이 휴대폰의 셀 코드와 일치한 좌표예요."
+        pin?.provisional == true -> "한 셀에서 ${pin.samples}곳을 측정했어요. 반경 약 ${pin.radius}m의 넓은 후보예요."
+        pin != null && pin.sectors > 1 -> "셀 ${pin.sectors}개의 신호 ${pin.samples}건으로 추정했어요. 반경 약 ${pin.radius}m예요."
         pin?.source == PinSource.ESTIMATE -> {
             val method = if (pin.powerOnly) "신호 세기" else "TA"
             "같은 셀 ${pin.samples}곳의 $method 측정으로 추정했어요. 반경 약 ${pin.radius}m예요."

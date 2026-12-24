@@ -154,9 +154,12 @@ class BandMap(context: Context) : View(context) {
         val shown = when {
             tracking -> emptyList()
             survey == null -> points
-            samples.isEmpty() && sitePoints == null -> listOf(points[focus])
             else -> buildList {
-                if (sitePoints == null) addAll(samples) else {
+                if (sitePoints == null) {
+                    if (samples.isEmpty()) add(points[focus]) else addAll(samples)
+                    survey?.learning?.locations?.forEach { add(it.project()) }
+                    survey?.learning?.supporting?.forEach { add(it.project()) }
+                } else {
                     add(points[focus])
                     addAll(sitePoints.orEmpty())
                 }
@@ -320,12 +323,16 @@ class BandMap(context: Context) : View(context) {
 
     private fun drawZone(canvas: Canvas, candidate: Candidate?, label: Boolean = true) {
         if (candidate != null) {
-            val zoneColor = if (candidate.powerOnly) Color.rgb(179, 84, 6) else Color.rgb(82, 64, 183)
+            val zoneColor = when {
+                candidate.sectors > 1 -> Color.rgb(41, 87, 168)
+                candidate.powerOnly -> Color.rgb(179, 84, 6)
+                else -> Color.rgb(82, 64, 183)
+            }
             val x = px(candidate.center)
             val y = py(candidate.center)
             val r = (scale * candidate.radius / candidate.metresPerWorld).toFloat()
             pen.color = zoneColor
-            pen.alpha = 42
+            pen.alpha = if (candidate.provisional) 26 else 42
             canvas.drawCircle(x, y, r, pen)
             pen.style = Paint.Style.STROKE
             pen.strokeWidth = 2.4f*d
@@ -338,9 +345,41 @@ class BandMap(context: Context) : View(context) {
         }
     }
 
+    private fun drawLearning(canvas: Canvas, info: NrLearning?, showTrend: Boolean) {
+        if (info == null) return
+        fun dot(p: Position, color: Int) {
+            val pos = p.project()
+            pen.color = Color.WHITE
+            canvas.drawCircle(px(pos), py(pos), 5.5f*d, pen)
+            pen.color = color
+            canvas.drawCircle(px(pos), py(pos), 3.8f*d, pen)
+        }
+        info.locations.forEach { dot(it, Color.rgb(100, 111, 121)) }
+        info.supporting.forEach { dot(it, Color.rgb(41, 87, 168)) }
+        val (weak, strong) = info.trend?.takeIf { showTrend } ?: return
+        val a = weak.project()
+        val b = strong.project()
+        val dx = px(b) - px(a)
+        val dy = py(b) - py(a)
+        val length = hypot(dx, dy)
+        if (length < 40*d) return
+        val ux = dx / length
+        val uy = dy / length
+        val tipX = px(b) - ux * 15*d
+        val tipY = py(b) - uy * 15*d
+        for (halo in listOf(true, false)) {
+            pen.strokeWidth = (if (halo) 5f else 2.5f)*d
+            pen.color = if (halo) Color.WHITE else Color.rgb(0, 111, 105)
+            canvas.drawLine(px(a), py(a), tipX, tipY, pen)
+            for (sign in listOf(-1, 1)) canvas.drawLine(tipX, tipY, tipX - (ux*10 + sign*uy*6)*d,
+                tipY - (uy*10 - sign*ux*6)*d, pen)
+        }
+    }
+
     private fun drawSignal(canvas: Canvas, result: SurveyResult) {
         val candidate = result.candidate
         drawZone(canvas, candidate)
+        drawLearning(canvas, result.learning, candidate == null)
         tower?.let { drawTower(canvas, it, false) }
         if (samples.isEmpty()) {
             val x = px(points[focus])
@@ -397,7 +436,11 @@ class BandMap(context: Context) : View(context) {
         val mast = pin?.point?.project()
         val purple = Color.rgb(94, 68, 182)
         val teal = Color.rgb(0, 117, 106)
-        val indigo = if (pin?.source == PinSource.RELATED || pin?.powerOnly == true) Color.rgb(164, 91, 12) else purple
+        val indigo = when {
+            pin != null && pin.sectors > 1 -> Color.rgb(41, 87, 168)
+            pin?.source == PinSource.RELATED || pin?.powerOnly == true -> Color.rgb(164, 91, 12)
+            else -> purple
+        }
         val ring = result.ring
         pen.style = Paint.Style.FILL
         if (standalone && mast != null && pin.radius != null) {
@@ -413,6 +456,7 @@ class BandMap(context: Context) : View(context) {
             pen.pathEffect = null
             pen.style = Paint.Style.FILL
         }
+        if (standalone) drawLearning(canvas, result.survey?.learning, pin == null)
         if (standalone) for (observation in result.observations.asReversed()) {
             val at = observation.point.project()
             val x = px(at)
@@ -471,31 +515,18 @@ class BandMap(context: Context) : View(context) {
             }
             // Put the two labels on opposite sides of the actual coordinates, clear of the line.
             val side = markerSide(phone, y)
-            val cy = y + side * 20*d
-            pen.color = Color.WHITE
-            canvas.drawCircle(x, cy, 17*d, pen)
-            canvas.drawCircle(x, y, 5*d, pen)
-            pen.color = indigo
-            canvas.drawCircle(x, cy, 14.5f*d, pen)
-            pen.strokeWidth = 3*d
-            canvas.drawLine(x, cy, x, y, pen)
-            canvas.drawCircle(x, y, 3.3f*d, pen)
-            pen.color = Color.WHITE
-            pen.strokeWidth = 1.8f*d
-            canvas.drawCircle(x, cy-5*d, 2.25f*d, pen)
-            for (sign in listOf(-1, 1)) canvas.drawLine(x, cy-4*d, x+sign*5*d, cy+8*d, pen)
-            canvas.drawLine(x-3*d, cy+4*d, x+3*d, cy+4*d, pen)
-            pen.style = Paint.Style.STROKE
-            for (a in listOf(143f, -37f))
-                canvas.drawArc(x-7*d, cy-12*d, x+7*d, cy+2*d, a, 74f, false, pen)
-            pen.style = Paint.Style.FILL
-            val name = when {
-                pin.source == PinSource.RELATED -> "같은 eNB 후보"
-                pin.powerOnly -> if (result.saved) "당시 신호 추정" else "신호 추정"
-                result.saved -> "당시 기지국 추정"
-                else -> "기지국 추정"
+            if (pin.provisional || pin.sectors > 1) {
+                pen.color = Color.WHITE
+                canvas.drawCircle(x, y, 8*d, pen)
+                pen.style = Paint.Style.STROKE
+                pen.strokeWidth = 2.5f*d
+                pen.color = indigo
+                canvas.drawCircle(x, y, 5*d, pen)
+                pen.style = Paint.Style.FILL
+                badge(canvas, x, y + side * 33*d, if (pin.provisional) "넓은 후보" else "다중 셀 후보", indigo)
+            } else {
+                drawMast(canvas, result, pin, x, y, side, indigo)
             }
-            badge(canvas, x, y + side * 54*d, name, indigo)
         }
         if (phone != null && standalone) {
             val x = px(phone)
@@ -510,6 +541,34 @@ class BandMap(context: Context) : View(context) {
             val label = if (result.query.current) "내 위치" else "관측 위치"
             badge(canvas, x, y + if (mast != null && py(mast) > y) -32*d else 32*d, label, screen.navy)
         }
+    }
+
+    private fun drawMast(canvas: Canvas, result: TowerResult, pin: SitePin, x: Float, y: Float, side: Float, indigo: Int) {
+        val cy = y + side * 20*d
+        pen.color = Color.WHITE
+        canvas.drawCircle(x, cy, 17*d, pen)
+        canvas.drawCircle(x, y, 5*d, pen)
+        pen.color = indigo
+        canvas.drawCircle(x, cy, 14.5f*d, pen)
+        pen.strokeWidth = 3*d
+        canvas.drawLine(x, cy, x, y, pen)
+        canvas.drawCircle(x, y, 3.3f*d, pen)
+        pen.color = Color.WHITE
+        pen.strokeWidth = 1.8f*d
+        canvas.drawCircle(x, cy-5*d, 2.25f*d, pen)
+        for (sign in listOf(-1, 1)) canvas.drawLine(x, cy-4*d, x+sign*5*d, cy+8*d, pen)
+        canvas.drawLine(x-3*d, cy+4*d, x+3*d, cy+4*d, pen)
+        pen.style = Paint.Style.STROKE
+        for (a in listOf(143f, -37f))
+            canvas.drawArc(x-7*d, cy-12*d, x+7*d, cy+2*d, a, 74f, false, pen)
+        pen.style = Paint.Style.FILL
+        val name = when {
+            pin.source == PinSource.RELATED -> "같은 eNB 후보"
+            pin.powerOnly -> if (result.saved) "당시 신호 추정" else "신호 추정"
+            result.saved -> "당시 기지국 추정"
+            else -> "기지국 추정"
+        }
+        badge(canvas, x, y + side * 54*d, name, indigo)
     }
 
     private val touch = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {

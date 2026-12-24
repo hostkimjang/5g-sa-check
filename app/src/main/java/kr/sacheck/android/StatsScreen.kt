@@ -169,7 +169,21 @@ internal fun MainActivity.radioTimingCard(parent: LinearLayout, stats: Stats) {
     stats.meanRadioGap?.let { mean ->
         gap.label("선택 기간 평균 ${radioSeconds(mean)}  ·  ${stats.gapCount}회 측정", 13, muted, top = 3)
     }
-    card.label("연결 공백은 휴대폰이 데이터 끊김과 복구를 모두 알렸을 때만 계산해요. VPN이나 앱의 인터넷 복구 시각은 다를 수 있어요.", 13, muted, top = 10)
+    card.label("지연 진단", 16, ink, 700, top = 16)
+    card.label(timing.diagnosis, 14, accent, 650, top = 5)
+    timing.breakdown.forEach { (phase, ms) ->
+        val row = card.put(row(), top = 8)
+        row.put(text(phase, 13, muted), weight = 1f)
+        row.put(text(radioSeconds(ms), 14, ink, 650), left = 5)
+    }
+    timing.peers.forEach { card.label(it.label, 13, ink, 620, top = 8) }
+    if (stats.timedRestarts > 1) {
+        val tally = card.put(row(), top = 11)
+        tally.put(text("선택 기간  ·  꺼짐까지 9~11초", 13, muted, 550), weight = 1f)
+        tally.put(text("${stats.timedRestarts}회 중 ${stats.tenSecondRestarts}회", 14, accent, 680), left = 5)
+    }
+    card.label(timing.explanation, 13, muted, top = 8)
+    card.label("연결 공백은 끊김과 복구 알림을 모두 받았을 때만 계산해요. VPN과 앱의 인터넷은 더 늦게 돌아올 수 있어요.", 13, muted, top = 9)
 }
 
 private fun MainActivity.dailyChart(left: LinearLayout, s: Stats) {
@@ -290,6 +304,14 @@ private fun MainActivity.historyRows(card: LinearLayout, records: List<Record>, 
         item.event.radioTiming?.let {
             block.label(it.gapLabel, 13, accent, 650, top = 6)
             block.label(it.summary, 12, muted, top = 2)
+            block.label("지연 진단 보기  ›", 13, accent, 650, top = 6)
+            r.tap {
+                val message = listOf(item.line.label + "  ·  " + fmt.format(Date(item.at)), it.summary,
+                    it.gapLabel, "", it.diagnosis) + it.breakdown.map { (label, ms) -> "$label  ${radioSeconds(ms)}" } +
+                    it.peers.map { peer -> peer.label } + listOf("", it.explanation)
+                AlertDialog.Builder(this).setTitle("무선 재시작 지연 진단").setMessage(message.joinToString("\n"))
+                    .setPositiveButton("닫기", null).show()
+            }
         }
         r.put(text(fmt.format(Date(item.at)), 12, muted), left = 5)
         if (item.located) {

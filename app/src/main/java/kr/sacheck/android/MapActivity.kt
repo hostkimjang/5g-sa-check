@@ -66,6 +66,7 @@ class MapActivity : Screen() {
     private lateinit var header: TextView
     private lateinit var tabs: LinearLayout
     private lateinit var tower: TowerPanel
+    private var restoredView: HistoryView? = null
     private val serving by lazy { intent.getBooleanExtra("serving", false) }
     private var offset = 0
     private var index = 0
@@ -165,6 +166,7 @@ class MapActivity : Screen() {
         siteIndex = savedInstanceState?.getInt("site") ?: 0
         sampleIndex = savedInstanceState?.getInt("sample") ?: -1
         sampleTime = savedInstanceState?.getLong("sampleTime") ?: 0L
+        if (page == 3) restoredView = HistoryView.entries.firstOrNull { it.name == savedInstanceState?.getString("towerView") }
         load(savedInstanceState?.getInt("offset") ?: 0, focus)
     }
 
@@ -239,11 +241,12 @@ class MapActivity : Screen() {
         bindTabs()
         header.text = when (page) { 2 -> "무선국 비교"; 3 -> "기지국 추적"; else -> "셀 신호 지도" }
         details.removeAllViews()
+        val historyView = restoredView ?: HistoryView.RECORDED
+        restoredView = null
         if (page == 3 && sampleIndex < 0) {
             // A transition is its own observation, even if the strongest measurement was hours later.
             loading = false
-            details.label("당시 기지국 기록을 확인하고 있어요.", 14, muted)
-            tower.history(TowerQuery.historical(visit))
+            tower.history(TowerQuery.historical(visit), view = historyView)
             return
         }
         details.label("이 셀의 측정 지점을 모으고 있어요.", 14, muted)
@@ -265,7 +268,7 @@ class MapActivity : Screen() {
                     details.label("선택한 측정 시각을 찾지 못했어요. 셀 신호에서 지점을 다시 선택해 주세요.", 14, muted)
                     return@surveyAt
                 }
-                tower.history(TowerQuery.historical(visit, selected))
+                tower.history(TowerQuery.historical(visit, selected), view = historyView)
                 return@surveyAt
             }
             if (page == 2) {
@@ -351,6 +354,8 @@ class MapActivity : Screen() {
             v.signal.channelLabel).joinToString("  ·  ")
         details.label(caption, 13, muted, 550)
         val title = when {
+            zone?.provisional == true -> "5G · 넓은 후보"
+            zone != null && zone.sectors > 1 -> "5G · 다중 셀 후보"
             zone?.powerOnly == true -> "세기 기반 추정"
             zone != null -> "${if (zone.nr) "5G" else "LTE"} 기지국 후보"
             result.samples.isEmpty() -> "측정 지점 없음"
@@ -375,13 +380,24 @@ class MapActivity : Screen() {
             pad(12, 10)
             background = shape(if (zone == null) pageColor else soft, 14)
         }
-        val byPower = result.withTa == 0 || zone?.powerOnly == true
-        val needed = if (byPower) MIN_POWER_POINTS else need
+        val nr = result.learning
+        val byPower = result.withTa == 0 || zone?.powerOnly == true ||
+            nr != null && result.withTa < need && result.withPower > 0
+        val needed = when {
+            !byPower -> need
+            nr != null && result.withPower < MIN_NR_EXPLORATORY -> MIN_NR_EXPLORATORY
+            else -> MIN_POWER_POINTS
+        }
         val collected = if (byPower) result.withPower else result.withTa
         if (reading != null) {
             val name = if (byPower) "신호 세기로 위치 추정" else "TA로 위치 추정"
-            val status = if (zone == null) "$name  ·  ${collected}곳 측정, 최소 ${needed}곳 필요"
-                else "${if (zone.powerOnly) "주황색" else "보라색"} 점선  ·  반경 약 ${zone.radius}m  ·  ${zone.used}곳 사용"
+            val status = when {
+                zone != null && zone.sectors > 1 -> "파란 점선  ·  반경 약 ${zone.radius}m  ·  셀 ${zone.sectors}개"
+                zone != null -> "${if (zone.powerOnly) "주황색" else "보라색"} 점선  ·  반경 약 ${zone.radius}m  ·  ${zone.used}곳 사용"
+                nr != null && byPower && collected < MIN_NR_EXPLORATORY -> "넓은 후보  ·  ${collected}곳 측정, 최소 ${needed}곳 필요"
+                nr != null && byPower -> "여러 방향의 신호 비교  ·  ${collected}곳 측정"
+                else -> "$name  ·  ${collected}곳 측정, 최소 ${needed}곳 필요"
+            }
             guide.label(status, 13, if (zone?.powerOnly == true) alertColor else accent, 680)
             if (zone == null) {
                 val progress = guide.put(row(), top = 7)
@@ -392,6 +408,8 @@ class MapActivity : Screen() {
             }
         }
         guide.label(result.reason, 13, muted, top = if (reading == null) 0 else 7)
+        if (nr != null && nr.summary.isNotEmpty()) guide.label(nr.summary, 13, muted, top = 5)
+        if (zone == null && nr?.trend != null) guide.label(NR_TREND_NOTE, 13, muted, top = 5)
         if (reading != null) {
             val panel = details.put(col(), top = 11)
             val head = panel.put(row())
@@ -422,8 +440,9 @@ class MapActivity : Screen() {
             option("다음", i - 1)
         }
         if (result.samples.isNotEmpty()) {
-            val condition = if (v.signal.mode == Mode.SA) "5G TA가 ${need}곳 미만이면" else "LTE TA가 없으면"
-            details.label("거리로 추정하려면 TA가 최소 ${need}곳 필요해요. $condition 신호 세기 ${MIN_POWER_POINTS}곳부터 비교해요. 셀 자료와 일치한 좌표는 한 곳에서도 볼 수 있어요.", 13, muted, top = 10)
+            val condition = if (nr != null) "5G TA가 부족하면 신호 ${MIN_NR_EXPLORATORY}곳부터 넓은 후보를, ${MIN_POWER_POINTS}곳부터 여러 방향의 후보를 살펴봐요."
+                else "LTE TA가 없으면 신호 세기 ${MIN_POWER_POINTS}곳부터 비교해요."
+            details.label("거리로 추정하려면 TA가 최소 ${need}곳 필요해요. $condition 셀 자료와 일치한 좌표는 한 곳에서도 볼 수 있어요.", 13, muted, top = 10)
         }
         details.label("${whenAt.format(Date(v.at))} 관측과 같은 회선·주 셀·채널에서 그날까지 모은 측정값이에요. 점은 휴대폰 위치예요. 신호가 가장 강한 곳과 기지국 위치는 다를 수 있어요.", 13, muted, top = 8)
         if (v.signal.mode == Mode.NSA)
@@ -497,6 +516,7 @@ class MapActivity : Screen() {
         outState.putInt("site", siteIndex)
         outState.putInt("sample", sampleIndex)
         outState.putLong("sampleTime", sampleTime)
+        if (page == 3) outState.putString("towerView", (restoredView ?: tower.historyView).name)
         super.onSaveInstanceState(outState)
     }
     override fun onStart() {

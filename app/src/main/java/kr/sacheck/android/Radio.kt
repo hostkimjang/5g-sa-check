@@ -59,6 +59,19 @@ private fun TelephonyDisplayInfo?.badge(): Badge {
 fun Context.managerFor(id: Int): TelephonyManager =
     requireNotNull(getSystemService(TelephonyManager::class.java)).createForSubscriptionId(id)
 
+/** Read-only. A removed or remapped SIM is never reported as disconnected. */
+internal fun Context.dataForSlot(sim: SimSlot): PeerData? = runCatching {
+    if (!sim.valid || SubscriptionManager.getSlotIndex(sim.id) != sim.slot) return null
+    val state = when (managerFor(sim.id).dataState) {
+        TelephonyManager.DATA_CONNECTED -> PeerData.CONNECTED
+        TelephonyManager.DATA_DISCONNECTED -> PeerData.DISCONNECTED
+        TelephonyManager.DATA_CONNECTING, TelephonyManager.DATA_DISCONNECTING,
+        TelephonyManager.DATA_HANDOVER_IN_PROGRESS, TelephonyManager.DATA_SUSPENDED -> PeerData.OTHER
+        else -> return null
+    }
+    state.takeIf { SubscriptionManager.getSlotIndex(sim.id) == sim.slot }
+}.getOrNull()
+
 @SuppressLint("MissingPermission")
 fun Context.simPlan(id: Int): SimPlan? = runCatching {
     val sims = requireNotNull(getSystemService(SubscriptionManager::class.java))

@@ -16,6 +16,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal enum class HistoryView { RECORDED, AT_TIME, RECENT }
+
 /** Only tracks while the activity is visible; it never starts its own phone or location listeners. */
 internal class TowerPanel(
     private val screen: MapActivity, private val map: BandMap, private val details: LinearLayout,
@@ -30,6 +32,8 @@ internal class TowerPanel(
     private var waiting: String? = null
     private var lastRefresh = 0L
     private var lastResult: TowerResult? = null
+    var historyView = HistoryView.RECORDED
+        private set
     private var centerFix: Position? = null
     private val clock = SimpleDateFormat("MM/dd HH:mm:ss", Locale.KOREA)
     private val online = TowerOnline(screen)
@@ -88,12 +92,13 @@ internal class TowerPanel(
                     val version = ++request
                     journal.surveyAt(query.visit, query.visit.at) { data ->
                         if (version != request || !running) return@surveyAt
-                        journal.towerAt(query, data?.candidate) { result ->
+                        val allowed = prefs.recording == Recording.SURVEY
+                        journal.towerAt(query, data?.candidate?.takeIf { allowed }) { result ->
                             if (version != request || !running || !query.sameRegistration(current())) return@towerAt
                             val remote = fetched?.takeIf { query.sameRegistration(it.first) }?.second
                             val current = if (remote != null) result.withPin(remote) else result
                             val visible = if (prefs.recording == Recording.SURVEY) data else null
-                            present(current.copy(observations = visible?.samples.orEmpty()), handover, visible)
+                            present(current.copy(observations = visible?.samples.orEmpty(), survey = visible), handover)
                         }
                     }
                 }
@@ -135,15 +140,21 @@ internal class TowerPanel(
         reset()
     }
 
-    fun history(query: TowerQuery, summary: TextView? = null, recalculate: Boolean = false) {
+    fun history(query: TowerQuery, summary: TextView? = null, view: HistoryView = HistoryView.RECORDED) {
         reset()
         val version = request
         map.displayTower(null, summary == null, false)
+        if (summary == null) {
+            historyView = view
+            details.removeAllViews()
+            with(screen) { details.label("기지국 기록을 비교하고 있어요.", 14, muted) }
+        }
         fun show(result: TowerResult) {
             if (request != version || screen.isDestroyed || screen.isFinishing) return
             if (summary == null) present(result, true) else {
                 credit(result)
-                map.displayTower(result, false)
+                // This tab already draws all samples for the selected day.
+                map.displayTower(result.copy(observations = emptyList(), survey = null), false)
                 val hint = when {
                     result.pin != null -> result.title + (result.separation?.let { "  ·  $it" } ?: "")
                     result.alternatives.isNotEmpty() -> result.title
@@ -155,8 +166,8 @@ internal class TowerPanel(
                 map.contentDescription = "${map.contentDescription} ${summary.text}."
             }
         }
-        val saved = if (!recalculate) query.asRecorded() else null
-        if (saved != null) show(saved) else journal.towerAt(query, null, ::show)
+        val saved = if (view == HistoryView.RECORDED) query.asRecorded() else null
+        if (saved != null) show(saved) else journal.towerAt(query, null, view == HistoryView.RECENT, ::show)
     }
 
     private fun credit(result: TowerResult) = with(screen) {
@@ -193,8 +204,9 @@ internal class TowerPanel(
         sourceBar.put(notice, weight = 1f)
     }
 
-    private fun present(result: TowerResult, resetView: Boolean, survey: SurveyResult? = null): Unit = with(screen) {
+    private fun present(result: TowerResult, resetView: Boolean): Unit = with(screen) {
         val query = result.query
+        val survey = result.survey
         val cell = query.reference
         val pin = result.pin
         val old = lastResult
@@ -214,12 +226,17 @@ internal class TowerPanel(
         meta.put(text(when {
             query.current -> "실시간"
             result.saved -> "관측 당시 저장"
+            result.cumulative -> "최근 30일 추정"
             else -> "다시 계산"
         }, 13, accent, 680))
         if (!query.current) {
             val stamp = clock.format(Date(query.visit.at))
-            details.label("$stamp  ·  " + if (result.saved) "당시 자료와 측정값" else "현재 자료와 이 시각까지의 측정값",
-                13, muted, top = 5)
+            val scope = when {
+                result.saved -> "당시 자료와 측정값"
+                result.cumulative -> "이후 측정 포함 · 원래 기록 유지"
+                else -> "현재 자료와 이 시각까지의 측정값"
+            }
+            details.label("$stamp  ·  $scope", 13, muted, top = 5)
         }
         val title = text(result.title, 18, ink, 730)
         val hint = result.separation ?: result.ring?.label
@@ -245,7 +262,7 @@ internal class TowerPanel(
                 if (pin.samples > 0 && pin.isPublic && pin.source != PinSource.RELATED)
                     "표본 ${pin.samples}건" else null).joinToString(" · ")
             if (source.isNotEmpty()) info.label(source, 13, accent, 680)
-            info.label(result.coordinates.orEmpty(), 15, ink, 650, 3)
+            result.coordinates?.let { info.label(it, 15, ink, 650, 3) }
         }
         info.label(result.note, 14, if (pin == null) ink else muted, top = if (pin != null) 5 else 0)
         if (result.alternatives.isNotEmpty()) {
@@ -256,27 +273,42 @@ internal class TowerPanel(
                 details.put(action(label, color = soft, tint = accent) { map.centerAlternative(index) }, top = 5)
             }
         }
-        if (query.current && survey != null && prefs.recording == Recording.SURVEY) {
+        if (survey != null && (!query.current || prefs.recording == Recording.SURVEY)) {
             val points = survey.samples.size
-            if (pin == null || points > 0)
-                info.label("같은 셀 ${points}곳  ·  TA ${survey.withTa}곳  ·  세기 ${survey.withPower}곳", 13, accent, 650, 7)
-            if (pin == null) info.label(survey.reason, 13, muted, top = 4)
-            if (points > 0) info.label("점은 휴대폰 측정 위치예요. 신호가 강하면 초록, 보통이면 주황, 약하면 빨강이에요.", 13, muted, top = 4)
+            val nr = survey.learning
+            if (pin == null || points > 0) {
+                val period = if (nr != null && (query.current || result.cumulative)) "30일  ·  " else ""
+                info.label("${period}같은 셀 ${points}곳  ·  TA ${survey.withTa}곳  ·  세기 ${survey.withPower}곳", 13, accent, 650, 7)
+            }
+            if (nr != null && nr.summary.isNotEmpty()) info.label(nr.summary, 13, muted, top = 4)
+            if (pin == null || pin.provisional || pin.sectors > 1) info.label(survey.reason, 13, muted, top = 4)
+            if (nr?.trend != null && pin == null) info.label(NR_TREND_NOTE, 13, muted, top = 4)
+            if (points > 0) info.label("휴대폰 측정점  ·  강함은 초록, 보통은 주황, 약함은 빨강", 13, muted, top = 4)
         }
         if (result.ring != null) {
             val line = if (result.ring.ta == 0) "TA 0은 근거리 단서예요. 방향은 알 수 없어요."
                 else "보라색 띠는 휴대폰 기준 거리예요. 반사나 중계기로 오차가 생길 수 있어요."
             info.label(if (pin == null) line else "${result.ring.label}  ·  $line", 13, muted, top = 5)
         }
+        if (!query.current && SurveyKey.from(query.line, query.signal)?.rat == Rat.NR) {
+            if (!result.cumulative) details.put(action("최근 30일로 추정", Glyph.PIN) {
+                history(query, view = HistoryView.RECENT)
+            }, top = 7)
+            if (!result.saved && query.visit.snapshot != null)
+                details.put(action("관측 당시 결과 보기", color = faint, tint = ink) { history(query) }, top = 7)
+            if (result.cumulative || result.saved) details.put(action("관측 시각까지 다시 계산", Glyph.CLOCK,
+                color = faint, tint = ink) { history(query, view = HistoryView.AT_TIME) }, top = 7)
+        }
         if (pin != null) {
             val options = details.put(row(), top = 9)
-            options.put(action("기지국 확대", Glyph.PIN) { map.centerTower() }, weight = 1f)
+            val zoomLabel = if (pin.provisional || pin.sectors > 1) "후보 중심 보기" else "기지국 확대"
+            options.put(action(zoomLabel, Glyph.PIN) { map.centerTower() }, weight = 1f)
             options.put(action("전체 보기", color = faint, tint = ink) { map.fit() }, left = 7, weight = 1f)
         }
-        if (!query.current && query.visit.snapshot != null) {
+        if (!query.current && query.visit.snapshot != null && SurveyKey.from(query.line, query.signal)?.rat != Rat.NR) {
             val label = if (result.saved) "현재 자료로 다시 계산" else "관측 당시 결과 보기"
             details.put(action(label, Glyph.CLOCK, color = faint, tint = ink) {
-                history(query, recalculate = result.saved)
+                history(query, view = if (result.saved) HistoryView.AT_TIME else HistoryView.RECORDED)
             }, top = 7)
         }
         val channel = listOfNotNull(query.signal.cellLabel?.let { "셀 코드 $it" }, query.signal.channelLabel)

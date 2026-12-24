@@ -12,6 +12,8 @@ data class TowerSnapshot internal constructor(
     internal val caption get() = when {
         pin == null && ta != null -> "LTE 거리 단서 · TA $ta"
         pin == null -> "기지국 위치 미확인"
+        pin.provisional -> "넓은 후보 · ${pin.samples}곳"
+        pin.sectors > 1 -> "다중 셀 후보 · 셀 ${pin.sectors}개"
         pin.powerOnly -> "세기로 추정 · ${pin.samples}곳"
         pin.source == PinSource.ESTIMATE -> "TA로 추정 · ${pin.samples}곳"
         else -> pin.source.label
@@ -20,16 +22,23 @@ data class TowerSnapshot internal constructor(
     /** Explicit wire format. Keep the source at the front for deleting imported positions. */
     internal fun encode(): String {
         require(pin?.source != PinSource.ONLINE && pin?.source != PinSource.HISTORY)
-        return listOf(pin?.source?.name ?: "NONE", 1, pin?.point?.lat?.times(1e6)?.roundToInt(),
+        val extended = pin != null && (pin.provisional || pin.sectors > 1)
+        val base = listOf(pin?.source?.name ?: "NONE", if (extended) 2 else 1, pin?.point?.lat?.times(1e6)?.roundToInt(),
             pin?.point?.lon?.times(1e6)?.roundToInt(), pin?.samples, pin?.vintage,
             if (pin?.areaMatched == true) 1 else 0, pin?.radius, if (pin?.powerOnly == true) 1 else 0,
             dbm, ta, nrIndex, quality?.rsrq, quality?.sinr, places).joinToString("|") { it?.toString().orEmpty() }
+        return if (extended) "$base|${if (pin!!.provisional) 1 else 0}|${pin.sectors}" else base
     }
 
     companion object {
         internal fun decode(value: String?): TowerSnapshot? {
             val f = value?.takeIf { it.length <= 160 }?.split('|') ?: return null
-            if (f.size != 15 || f[1] != "1") return null
+            val extended = f.size == 17 && f[1] == "2"
+            if (!extended && (f.size != 15 || f[1] != "1")) return null
+            if (extended && (f[0] != "ESTIMATE" || f[8] != "1" || f[15] !in listOf("0", "1"))) return null
+            val sectors = if (extended) f[16].toIntOrNull()?.takeIf { it in 1..3 } ?: return null else 1
+            val provisional = extended && f[15] == "1"
+            if (extended && provisional != (sectors == 1)) return null
             val pin = if (f[0] == "NONE") null else {
                 val source = PinSource.entries.firstOrNull { it.name == f[0] } ?: return null
                 if (source == PinSource.HISTORY || source == PinSource.ONLINE) return null
@@ -40,7 +49,7 @@ data class TowerSnapshot internal constructor(
                 val radius = f[7].toIntOrNull()?.takeIf { it in 1..15000 }
                 if (source == PinSource.ESTIMATE && radius == null) return null
                 SitePin(Position(lat / 1e6, lon / 1e6, 0, 0), source, count, vintage,
-                    f[6] == "1", radius, f[8] == "1")
+                    f[6] == "1", radius, f[8] == "1", provisional, sectors)
             }
             return TowerSnapshot(pin, f[9].toIntOrNull()?.takeIf { it in -156..-31 },
                 f[10].toIntOrNull()?.takeIf { it in 0..1282 }, f[11].toIntOrNull()?.takeIf { it in 1..3846 },

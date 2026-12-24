@@ -9,6 +9,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -118,6 +120,19 @@ class TowerDeviceTest {
             runner.waitForIdleSync()
             active = null
         }
+        fun recreateMap() {
+            val before = requireNotNull(active)
+            runner.runOnMainSync { before.recreate() }
+            repeat(50) {
+                runner.runOnMainSync {
+                    val maps = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    maps.filterIsInstance<MapActivity>().firstOrNull { it !== before }?.let { active = it }
+                }
+                if (active !== before) return
+                SystemClock.sleep(100)
+            }
+            error("MapActivity was not recreated")
+        }
         fun showHistory(time: Long, tower: Boolean) {
             active = runner.startActivitySync(Intent(ctx, MapActivity::class.java)
                 .putExtra("start", time).putExtra("end", time).putExtra("focus", time)
@@ -159,6 +174,51 @@ class TowerDeviceTest {
                 assertTrue(oldNr.any { it.contains("신호 세기 기반 추정") })
                 assertTrue(oldNr.none { it.contains("NCI") || it.contains("직접 조회") })
                 capture("tower-nr-saved.png")
+                closeMap()
+                showHistory(sample.wall - 9 * 15_000, true)
+                val originalNr = until("관측 당시 저장")
+                assertTrue(originalNr.any { it.contains("기지국 위치 미확인") })
+                choose("최근 30일로 추정")
+                val recent = until("최근 30일 추정")
+                assertTrue(recent.any { it.contains("같은 셀 10곳") })
+                assertTrue(recent.any { it.contains("신호 세기 기반 추정") })
+                assertTrue(recent.none { it.contains("NCI") || it.contains("직접 조회") })
+                recreateMap()
+                assertTrue(until("최근 30일 추정").any { it.contains("같은 셀 10곳") })
+                capture("tower-nr-recent.png")
+                choose("관측 시각까지 다시 계산")
+                assertTrue(until("이 시각까지의 측정값").any { it.contains("같은 셀 1곳") })
+                choose("관측 당시 결과 보기")
+                assertTrue(until("관측 당시 저장").any { it.contains("기지국 위치 미확인") })
+                closeMap()
+            }
+            withOlderNrPath { time ->
+                showHistory(time, true)
+                val then = until("최근 30일로 추정")
+                assertTrue(then.any { it.contains("위치만 1곳") })
+                assertTrue(then.none { it.contains("관측 당시 저장") || it.contains("넓은 후보") })
+                choose("최근 30일로 추정")
+                val learned = until("최근 30일 추정")
+                assertTrue(learned.any { it.contains("같은 셀 12곳") })
+                assertTrue(learned.any { it.contains("넓은 후보") })
+                assertTrue(learned.none { it.contains("관측 당시 결과 보기") || it.contains("NCI") })
+                capture("tower-nr-broad.png")
+                choose("관측 시각까지 다시 계산")
+                val earlyOnly = until("이 시각까지의 측정값")
+                assertTrue(earlyOnly.any { it.contains("위치만 1곳") })
+                assertTrue(earlyOnly.none { it.contains("넓은 후보") || it.contains("같은 셀 12곳") })
+                closeMap()
+            }
+            withTwoCells { time ->
+                showHistory(time, true)
+                val saved = until("관측 당시 저장")
+                assertTrue(saved.any { it.contains("다중 셀 후보") })
+                choose("최근 30일로 추정")
+                val merged = until("최근 30일 추정")
+                assertTrue(merged.any { it.contains("셀 2개") && it.contains("24건") })
+                assertTrue(merged.any { it.contains("다른 셀 12건") })
+                assertTrue(merged.none { it.contains("NCI") || it.contains("직접 조회") })
+                capture("tower-nr-pair.png")
                 closeMap()
             }
             withHistoricSample { time ->
@@ -203,12 +263,73 @@ class TowerDeviceTest {
         val start = System.currentTimeMillis() - 140_000
         val where = "sub=? AND cell=?"
         val args = arrayOf(sim.id.toString(), path.key.cell)
-        val tables = listOf("survey", "observations")
+        val tables = listOf("survey", "observations", "nr_family")
         for (table in tables) check(db.rawQuery("SELECT 1 FROM $table WHERE $where", args).use { !it.moveToFirst() })
         try {
             block(path, path.record(Journal.get(ctx), db, start))
         } finally {
             for (table in tables) db.delete(table, where, args)
+        }
+    }
+
+    private fun withOlderNrPath(block: (Long) -> Unit) {
+        val db = Journal.get(ctx).writableDatabase
+        val time = System.currentTimeMillis() - 2 * 86_400_000L
+        val signal = Signal(Mode.SA, "n78", "AB0000AB0011", 630000)
+        val key = requireNotNull(SurveyKey.from(sim, signal))
+        val where = "sub=? AND cell=?"
+        val args = arrayOf(sim.id.toString(), key.cell)
+        val tables = listOf("survey", "observations")
+        for (table in tables) check(db.rawQuery("SELECT 1 FROM $table WHERE $where", args).use { !it.moveToFirst() })
+        try {
+            ObservationStore.insert(db, Observation(sim, time, signal, null, observer.copy(lon = observer.lon + .003)))
+            val samples = oneSided(observer, time + 86_400_000L)
+            for (s in samples.take(6)) SurveyStore.insert(db, key, s)
+            for (s in samples.drop(6)) ObservationStore.insert(db, Observation(sim, s.wall, signal, null,
+                s.point, TowerSnapshot(null, s.dbm, null, null, NrQuality(-10, 16), 0)))
+            block(time)
+        } finally {
+            for (table in tables) db.delete(table, where, args)
+        }
+    }
+
+    private fun withTwoCells(block: (Long) -> Unit) {
+        val journal = Journal.get(ctx)
+        val db = journal.writableDatabase
+        val settings = ctx.getSharedPreferences("cell_aliases", 0)
+        val existing = settings.getString("seed", null)
+        val seed = existing?.let { Base64.decode(it, Base64.NO_WRAP) } ?: ByteArray(32) { (it + 1).toByte() }
+        val aliases = CellAliases(seed)
+        val start = System.currentTimeMillis() - 420_000
+        val refs = listOf(1, 2).map { n ->
+            requireNotNull(CellReference.from(Rat.NR, "450", "08", (1L shl 35) + n, 100, 300 + n))
+        }
+        val signals = refs.map { Signal(Mode.SA, "n78", aliases.label(it.rat, it.mcc, it.mnc, it.id), 630000) }
+        val where = "sub=? AND cell IN (?,?)"
+        val args = arrayOf(sim.id.toString(), signals[0].cell!!, signals[1].cell!!)
+        val tables = listOf("survey", "observations", "nr_family")
+        for (table in tables) check(db.rawQuery("SELECT 1 FROM $table WHERE $where", args).use { !it.moveToFirst() })
+        fun add(n: Int, sample: SurveySample, previous: Signal? = null) {
+            val signal = signals[n]
+            val key = requireNotNull(SurveyKey.from(sim, signal))
+            val measure = RadioMeasure(1000, sample.dbm, null)
+            val band = BandReading(true, signal.band, key.cell, key.channel, measure, refs[n])
+            val visit = previous?.let { Observation(sim, sample.wall, signal, it, sample.point) }
+            journal.recordLocations(db, Reading(sim, Mode.SA, band = band), Recording.SURVEY, 1000, visit, key to sample)
+        }
+        try {
+            if (existing == null) settings.edit().putString("seed", Base64.encodeToString(seed, Base64.NO_WRAP)).apply()
+            val first = oneSided(observer, start)
+            val second = oneSided(observer, start + 180_000, 120, -82)
+            first.forEach { add(0, it) }
+            second.forEachIndexed { i, sample -> add(1, sample, signals[0].takeIf { i == 0 }) }
+            add(0, first.first().copy(wall = start + 360_000), signals[1])
+            val time = start + 390_000
+            add(1, second.last().copy(wall = time), signals[0])
+            block(time)
+        } finally {
+            for (table in tables) db.delete(table, where, args)
+            if (existing == null) settings.edit().remove("seed").apply()
         }
     }
 

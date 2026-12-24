@@ -54,6 +54,8 @@ internal fun MapActivity.stationPanel(
         selected == null -> "$anchor 기준 2km 안에 조건이 맞는 좌표가 없어요. 자료가 없는 지역에도 기지국은 있을 수 있어요."
         selected.sameCode -> "파일의 통신망과 셀 ID가 기록과 맞아요. 파일의 위치 정확도와 기준일은 별도로 확인하세요."
         area == null -> "추정 범위가 없어 근처의 같은 망 좌표를 보여 줘요. 가까워도 접속 기지국과 다를 수 있어요."
+        area.provisional -> "주황색 점선은 반경 약 ${area.radius}m의 넓은 신호 후보예요. 원 안에서도 접속한 무선국을 특정할 수 없어요."
+        area.sectors > 1 -> "파란 점선은 셀 ${area.sectors}개의 신호로 추정한 반경 약 ${area.radius}m예요. 같은 기지국인지는 확인할 수 없어요."
         else -> "점선은 ${if (area.powerOnly) "신호 세기" else "TA"}로 추정한 반경 약 ${area.radius}m예요. 원 안의 무선국도 실제 연결과 다를 수 있어요."
     }
     details.label(explanation, 13, muted, top = 10)
